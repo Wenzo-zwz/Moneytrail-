@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Transaction } from "./ledger";
 import { buildBudgetReview } from "./reviewBudget";
-import { buildSpendingMix, buildSpendingTrend, defaultTrendRange, findLargestReviewChange } from "./reviewSpending";
+import { billChangePercent, buildAnnualBill, buildSpendingMix, buildSpendingTrend, defaultTrendRange, findLargestReviewChange } from "./reviewSpending";
 
 function transaction(id: string, date: string, amountCents: number, overrides: Partial<Transaction> = {}): Transaction {
   return {
@@ -9,6 +9,85 @@ function transaction(id: string, date: string, amountCents: number, overrides: P
     category: "食品酒水", source: "manual", note: "", ...overrides,
   };
 }
+
+describe("annual bill", () => {
+  it("compares the active year through today with the same dates one year earlier", () => {
+    const transactions = [
+      transaction("prior-january", "2025-01-01", 5000),
+      transaction("prior-refund", "2025-03-10", 500, { kind: "refund" }),
+      transaction("prior-later", "2025-03-11", 9000),
+      transaction("prior-income", "2025-01-01", 20000, { kind: "income" }),
+      transaction("active-expense", "2026-01-01", 1600, { category: "待分类" }),
+      transaction("active-refund", "2026-02-15", 600, { kind: "refund" }),
+      transaction("active-income", "2026-03-10", 3500, { kind: "income" }),
+      transaction("active-transfer", "2026-03-10", 7000, { kind: "transfer" }),
+      transaction("active-later", "2026-03-11", 11000),
+    ];
+
+    expect(buildAnnualBill(transactions, 2026, "2026-03-10")).toEqual({
+      netCents: 1000, incomeCents: 3500, priorNetCents: 4500, hasRecords: true, isYearToDate: true,
+    });
+  });
+
+  it("clamps February 29 to February 28 for the prior-year cutoff", () => {
+    const transactions = [
+      transaction("prior-28", "2023-02-28", 700),
+      transaction("prior-march", "2023-03-01", 900),
+      transaction("active-29", "2024-02-29", 120),
+      transaction("active-march", "2024-03-01", 150),
+    ];
+    expect(buildAnnualBill(transactions, 2024, "2024-02-29")).toMatchObject({ netCents: 120, priorNetCents: 700 });
+  });
+
+  it("compares complete historical years, including net refunds received at year-end", () => {
+    const transactions = [
+      transaction("older", "2023-12-31", 3000),
+      transaction("prior-refund", "2024-12-31", 400, { kind: "refund" }),
+      transaction("selected-expense", "2025-12-30", 900),
+      transaction("selected-refund", "2025-12-31", 1200, { kind: "refund" }),
+      transaction("selected-income", "2025-12-31", 4000, { kind: "income" }),
+      transaction("active", "2026-01-01", 2000),
+    ];
+    expect(buildAnnualBill(transactions, 2025, "2026-01-05")).toEqual({
+      netCents: -300, incomeCents: 4000, priorNetCents: -400, hasRecords: true, isYearToDate: false,
+    });
+  });
+
+  it("distinguishes unrecorded comparisons from known zero net spending", () => {
+    const later = transaction("later", "2025-08-02", 1000);
+    expect(buildAnnualBill([later], 2026, "2026-06-12", ["2025-08", "2024-06"])).toMatchObject({ priorNetCents: null });
+    expect(buildAnnualBill([later], 2026, "2026-06-12", ["2025-06"])).toMatchObject({ priorNetCents: 0 });
+    expect(buildAnnualBill([], 2025, "2026-06-12", ["2024-12"])).toMatchObject({ priorNetCents: 0 });
+    const recorded = transaction("recorded", "2025-06-12", 1000, { kind: "transfer" });
+    expect(buildAnnualBill([recorded], 2026, "2026-06-12")).toMatchObject({ priorNetCents: 0 });
+
+    const future = transaction("future", "2026-06-13", 1000);
+    const prior = transaction("prior", "2025-01-01", 400);
+    expect(buildAnnualBill([prior, future], 2026, "2026-06-12", ["2026-07"])).toMatchObject({
+      netCents: 0, priorNetCents: 400, hasRecords: false,
+    });
+    expect(buildAnnualBill([prior, future], 2026, "2026-06-12", ["2026-06"])).toMatchObject({
+      netCents: 0, priorNetCents: 400, hasRecords: true,
+    });
+  });
+
+  it("does not compare a future or invalid calendar year", () => {
+    const empty = { netCents: 0, incomeCents: 0, priorNetCents: null, hasRecords: false, isYearToDate: false };
+    expect(buildAnnualBill([transaction("active", "2026-06-01", 500)], 2027, "2026-06-12")).toEqual(empty);
+    expect(buildAnnualBill([], 2026, "2026-02-29")).toEqual(empty);
+    expect(buildAnnualBill([], 0, "2026-06-12")).toEqual(empty);
+  });
+
+  it("computes signed percent changes only with a positive comparison baseline", () => {
+    expect(billChangePercent(2500, 2000)).toBe(25);
+    expect(billChangePercent(1500, 2000)).toBe(-25);
+    expect(billChangePercent(2000, 2000)).toBe(0);
+    expect(billChangePercent(-500, 2000)).toBe(-125);
+    expect(billChangePercent(2000, null)).toBeNull();
+    expect(billChangePercent(2000, 0)).toBeNull();
+    expect(billChangePercent(2000, -500)).toBeNull();
+  });
+});
 
 describe("review spending mix", () => {
   it("uses original expenses through the selected day and groups normalized primary categories", () => {

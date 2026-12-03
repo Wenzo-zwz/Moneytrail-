@@ -5,6 +5,13 @@ import type { BudgetReviewRow } from "./reviewBudget";
 export type SpendingSlice = { category: string; amountCents: number };
 export type ReviewTrendRange = { startMonth: string; endMonth: string };
 export type TrendPoint = { month: string; amountCents: number | null; isPartial: boolean };
+export type AnnualBill = {
+  netCents: number;
+  incomeCents: number;
+  priorNetCents: number | null;
+  hasRecords: boolean;
+  isYearToDate: boolean;
+};
 
 type ReviewChange = {
   category: string;
@@ -36,6 +43,55 @@ export function defaultTrendRange(selectedMonth: string, today: string): ReviewT
   const endMonth = isTrendMonth(selectedMonth) && selectedMonth < latestMonth ? selectedMonth : latestMonth;
   const startIndex = Math.max(monthIndex(MIN_TREND_MONTH), monthIndex(endMonth) - 5);
   return { startMonth: formatMonth(startIndex), endMonth };
+}
+
+export function buildAnnualBill(
+  transactions: readonly Transaction[], year: number, today: string, checkedMonths: readonly string[] = [],
+): AnnualBill {
+  const currentYear = Number(today.slice(0, 4));
+  if (!isValidLocalDateTime(`${today}T00:00`) || !Number.isInteger(year) || year < 1 || year > currentYear) {
+    return { netCents: 0, incomeCents: 0, priorNetCents: null, hasRecords: false, isYearToDate: false };
+  }
+
+  const selectedYear = String(year).padStart(4, "0");
+  const priorYear = String(year - 1).padStart(4, "0");
+  const isYearToDate = year === currentYear;
+  const through = isYearToDate ? today : `${selectedYear}-12-31`;
+  let priorThrough = `${priorYear}-12-31`;
+  if (isYearToDate && year > 1) {
+    priorThrough = `${priorYear}${today.slice(4)}`;
+    // The only calendar day that may not exist in the previous year is February 29.
+    if (!isValidLocalDateTime(`${priorThrough}T00:00`)) priorThrough = `${priorYear}-02-28`;
+  }
+
+  function hasCheckedMonth(periodYear: string, cutoff: string) {
+    const throughMonth = cutoff.slice(0, 7);
+    return checkedMonths.some(month => MONTH.test(month) && month.startsWith(`${periodYear}-`) && month <= throughMonth);
+  }
+  let hasRecords = hasCheckedMonth(selectedYear, through);
+  let hasPrior = year > 1 && hasCheckedMonth(priorYear, priorThrough);
+  let netCents = 0;
+  let incomeCents = 0;
+  let priorNetCents = 0;
+  for (const transaction of transactions) {
+    const date = transaction.date.slice(0, 10);
+    const { kind, amountCents } = transaction;
+    const net = kind === "expense" ? amountCents : kind === "refund" ? -amountCents : 0;
+    if (date.startsWith(`${selectedYear}-`) && date <= through) {
+      hasRecords = true;
+      netCents += net;
+      if (kind === "income") incomeCents += amountCents;
+    } else if (year > 1 && date.startsWith(`${priorYear}-`) && date <= priorThrough) {
+      priorNetCents += net;
+      hasPrior = true;
+    }
+  }
+
+  return { netCents, incomeCents, priorNetCents: hasPrior ? priorNetCents : null, hasRecords, isYearToDate };
+}
+
+export function billChangePercent(netCents: number, priorNetCents: number | null): number | null {
+  return priorNetCents === null || priorNetCents <= 0 ? null : (netCents - priorNetCents) / priorNetCents * 100;
 }
 
 export function buildSpendingMix(
