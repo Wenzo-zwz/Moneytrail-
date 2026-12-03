@@ -148,36 +148,52 @@ async function visualReviewWorkflow(browser) {
           { ...base, id: "oct-refund", date: "2026-10-16T12:30", merchant: "本月外卖退款", amountCents: 70000, kind: "refund", subcategory: "外卖" },
           { ...base, id: "oct-housing", date: "2026-10-01T12:30", merchant: "本月房租明细", amountCents: 100000, category: "居住与家用" },
           { ...base, id: "oct-transit", date: "2026-10-12T12:30", merchant: "本月交通明细", amountCents: 8000, category: "交通出行" },
+          { ...base, id: "oct-income", date: "2026-10-15T12:30", merchant: "本月工资", amountCents: 260000, kind: "income", category: "其他", subcategory: "工资" },
           { ...base, id: "oct-future", date: "2026-10-28T12:30", merchant: "月内未来预记", amountCents: 999900 },
+          { ...base, id: "oct-future-income", date: "2026-10-29T12:30", merchant: "未到日期工资", amountCents: 400000, kind: "income", category: "其他", subcategory: "工资" },
           { ...base, id: "sep-food", date: "2026-09-05T12:30", merchant: "上月同期外卖", amountCents: 30000, subcategory: "外卖" },
           { ...base, id: "sep-late", date: "2026-09-27T12:30", merchant: "上月月底外卖", amountCents: 80000 },
           { ...base, id: "sep-housing", date: "2026-09-01T12:30", merchant: "上月同期房租", amountCents: 100000, category: "居住与家用" },
           { ...base, id: "sep-transit", date: "2026-09-12T12:30", merchant: "上月同期交通", amountCents: 4000, category: "交通出行" },
+          { ...base, id: "sep-income", date: "2026-09-15T12:30", merchant: "上月工资", amountCents: 240000, kind: "income", category: "其他", subcategory: "工资" },
           { ...base, id: "aug-food", date: "2026-08-31T12:30", merchant: "八月月底外卖", amountCents: 20000 },
-          { ...base, id: "apr-food", date: "2026-04-11T12:30", merchant: "四月单独记账", amountCents: 12000 },
+          { ...base, id: "may-food", date: "2026-05-31T12:30", merchant: "五月底外卖", amountCents: 7000, subcategory: "外卖" },
+          { ...base, id: "may-home", date: "2026-05-18T12:30", merchant: "五月家用明细", amountCents: 1000, category: "居住与家用" },
+          { ...base, id: "apr-food", date: "2026-04-11T12:30", merchant: "四月外卖", amountCents: 8000 },
+          { ...base, id: "apr-home", date: "2026-04-18T12:30", merchant: "四月家用明细", amountCents: 4000, category: "居住与家用" },
           { ...base, id: "jan-food", date: "2026-01-11T12:30", merchant: "一月趋势明细", amountCents: 45000 },
           { ...base, id: "dec-food", date: "2025-12-11T12:30", merchant: "跨年趋势明细", amountCents: 25000 },
+          { ...base, id: "dec-income", date: "2025-12-15T12:30", merchant: "往年十二月工资", amountCents: 60000, kind: "income", category: "其他", subcategory: "工资" },
+          { ...base, id: "prior-year-food", date: "2024-12-21T12:30", merchant: "更早一年年底外卖", amountCents: 10000 },
         ],
       }));
     }, KEY);
     await page.reload({ waitUntil: "networkidle" });
     await go(page, "复盘", true);
     const report = page.locator(".review-card");
-    const headline = report.locator(".review-headline");
-    const headlineText = (await headline.innerText()).replace(/\s+/g, " ");
-    assert.equal(await headline.getByRole("heading").innerText(), "本月已记净支出 ¥1,580.00");
-    assert.match(headlineText, /本月截至 10 月 22 日/);
-    assert.match(headlineText, /已分类支出最多：居住与家用 ¥1,000[.]00/);
-    assert.doesNotMatch(headlineText, /多花|少花|持平|9 月全月|560[.]00/, "the active month only reports recorded spending");
-    await report.getByRole("region", { name: "月度复盘结论", exact: true }).waitFor({ state: "visible", timeout: 3000 });
+    const bills = report.getByRole("region", { name: "月度和年度账单", exact: true });
+    const monthlyBill = bills.locator(".review-bill:not(.review-bill--annual)");
+    const annualBill = bills.locator(".review-bill--annual");
+    await monthlyBill.getByRole("heading", { name: "10月账单", exact: true }).waitFor();
+    await annualBill.getByRole("heading", { name: "2026 年度账单", exact: true }).waitFor();
+    const monthlyText = (await monthlyBill.innerText()).replace(/\s+/g, " ");
+    assert.match(monthlyText, /¥1,580[.]00/);
+    assert.match(monthlyText, /较上月同期 多花 17[.]91% ↑/, "active October compares only through the 22nd in both months");
+    assert.match(monthlyText, /结余\s*¥1,020[.]00/);
+    const annualText = (await annualBill.innerText()).replace(/\s+/g, " ");
+    assert.match(annualText, /¥4,570[.]00/);
+    assert.match(annualText, /去年同期暂无账单/, "December entries in the prior year are outside October's year-to-date comparison");
+    assert.match(annualText, /结余\s*¥430[.]00/);
+    const [monthlyBox, annualBox] = await Promise.all([monthlyBill.boundingBox(), annualBill.boundingBox()]);
+    assert(monthlyBox && annualBox && monthlyBox.x + monthlyBox.width <= annualBox.x + 1, "monthly and annual bills are side by side on mobile");
     const donut = report.getByRole("region", { name: "支出构成", exact: true });
     const trend = report.getByRole("region", { name: "支出趋势", exact: true });
     const details = report.getByRole("region", { name: "分类明细", exact: true });
-    const summary = await headline.boundingBox();
-    assert(summary, "the standalone conclusion is visible");
+    const summary = await bills.boundingBox();
+    assert(summary, "monthly and annual bills are visible");
     for (const region of [donut, trend, details]) {
       const box = await region.boundingBox();
-      assert(box && summary.y + summary.height < box.y, "charts and details sit below the standalone conclusion");
+      assert(box && summary.y + summary.height < box.y, "charts and details sit below the bill summary");
     }
     const wedge = donut.locator(".review-donut-wedge[data-category='食品酒水']");
     await wedge.scrollIntoViewIfNeeded();
@@ -198,7 +214,7 @@ async function visualReviewWorkflow(browser) {
     assert.match(await donut.innerText(), /¥1,200[.]00/, "composition uses gross spending before the ¥700 refund");
     await details.getByText("本月外卖明细", { exact: true }).waitFor();
     assert.equal(await details.getByText("本月房租明细", { exact: true }).count(), 0);
-    assert.doesNotMatch(await details.innerText(), /较上月|9 月 1–30 日/);
+    assert.doesNotMatch(await details.innerText(), /9 月 1–30 日/, "active month detail must not compare against all of September");
     assert.equal(await trend.getByRole("combobox", { name: "趋势分类", exact: true }).inputValue(), "食品酒水");
     assert.equal(await trend.locator(".review-trend-point[data-month='2026-10']").getAttribute("data-amount-cents"), "50000", "trend uses net spending and excludes future receipts");
     await trend.getByLabel("起始月份", { exact: true }).fill("2025-12");
@@ -215,25 +231,53 @@ async function visualReviewWorkflow(browser) {
     assert.equal(await wedge.evaluate(element => element.style.transform), restTransform);
     assert.equal(await trend.getByRole("combobox", { name: "趋势分类", exact: true }).inputValue(), "");
     assert.equal(await trend.locator(".review-trend-point[data-month='2026-10']").getAttribute("data-amount-cents"), "158000", "clearing selection restores the full trend");
+
+    const reviewUrl = page.url();
+    await bills.getByRole("button", { name: "本月多花在哪？", exact: true }).click();
+    assert.equal(page.url(), reviewUrl);
+    assert.equal(await page.locator("#month").inputValue(), "2026-10");
+    await details.getByRole("heading", { name: "分类明细", exact: true }).waitFor();
+    assert(await details.evaluate(element => document.activeElement === element), "the details action moves focus to the category section");
+    const mainRows = details.locator(".review-spend-entry:not(.review-detail) > .review-spend-heading > button");
+    assert.deepEqual((await mainRows.allTextContents()).map(label => label.trim()), ["食品酒水", "交通出行", "居住与家用"]);
+    assert.equal(await mainRows.first().getAttribute("aria-expanded"), "true");
+    await details.getByText("本月外卖明细", { exact: true }).waitFor();
+
     await page.locator("#month").fill("2026-09");
-    const archivedHeadline = (await headline.innerText()).replace(/\s+/g, " ");
-    assert.equal(await headline.getByRole("heading").innerText(), "比上月多花 ¥1,940.00");
-    assert.match(archivedHeadline, /9 月全月.*8 月全月/, "a completed month compares both full months including late transactions");
+    const archivedBill = (await monthlyBill.innerText()).replace(/\s+/g, " ");
+    assert.match(archivedBill, /¥2,140[.]00/);
+    assert.match(archivedBill, /较上月 多花 970% ↑/, "a completed month compares both full months including late transactions");
+    assert.match(archivedBill, /结余\s*¥260[.]00/);
     const archivedFood = details.locator(".review-spend-entry").filter({ has: page.getByRole("button", { name: "食品酒水", exact: true }) });
     assert.match((await archivedFood.innerText()).replace(/\s+/g, " "), /较上月 \+¥900[.]00/);
     await archivedFood.getByRole("button", { name: "食品酒水", exact: true }).click();
     await archivedFood.getByText(/2026 年 8 月 1–31 日.*1 笔支出/).waitFor();
+
+    await page.locator("#month").fill("2026-05");
+    assert.match((await monthlyBill.innerText()).replace(/\s+/g, " "), /较上月 少花 33[.]33% ↓/);
+    await bills.getByRole("button", { name: "本月节省在哪？", exact: true }).click();
+    assert.deepEqual((await mainRows.allTextContents()).map(label => label.trim()), ["居住与家用", "食品酒水"]);
+    assert.equal(await mainRows.first().getAttribute("aria-expanded"), "true");
+    await details.getByText("五月家用明细", { exact: true }).waitFor();
+
     await page.locator("#month").fill("2026-04");
-    const withoutPrior = await headline.innerText();
-    assert.match(withoutPrior, /120[.]00/);
-    assert.match(withoutPrior, /最大|最多/);
-    assert.match(withoutPrior, /食品酒水/);
-    assert.doesNotMatch(withoutPrior, /(?:多花|少花)/, "no prior ledger period does not invent a comparison");
+    const withoutPrior = await monthlyBill.innerText();
+    assert.match(withoutPrior, /¥120[.]00/);
+    assert.match(withoutPrior, /上月暂无账单/);
+    assert.doesNotMatch(withoutPrior, /(?:多花|少花|%)/, "no prior ledger period does not invent a comparison");
+    await bills.getByRole("button", { name: "查看本月明细", exact: true }).waitFor();
+
+    await page.locator("#month").fill("2025-06");
+    await annualBill.getByRole("heading", { name: "2025 年度账单", exact: true }).waitFor();
+    const archivedYear = (await annualBill.innerText()).replace(/\s+/g, " ");
+    assert.match(archivedYear, /¥250[.]00/);
+    assert.match(archivedYear, /多花 150% ↑/, "an archived year compares both full years even when an earlier month is selected");
+    assert.match(archivedYear, /结余\s*¥350[.]00/);
     assert.deepEqual(errors, []);
     await noOverflow(page, "390px visual monthly review");
     await page.setViewportSize({ width: 320, height: 740 });
     await noOverflow(page, "320px visual monthly review");
-    passed("mobile review uses recorded spending for the active month and full-month comparisons for archived months");
+    passed("mobile bill comparisons use same-date active periods and full historical periods, and movement actions open real category receipts");
   } finally {
     await context.close();
   }
@@ -783,17 +827,17 @@ async function annualCategoryBudgetWorkflow(browser) {
     await page.reload({ waitUntil: "networkidle" });
     const report = page.locator(".review-card");
     await go(page, "复盘", true);
-    const headline = report.getByRole("region", { name: "月度复盘结论", exact: true });
-    await headline.getByText("本月截至 1 月 22 日", { exact: true }).waitFor();
-    assert.equal(await headline.getByRole("heading").innerText(), "本月已记净支出 ¥650.00");
-    assert.doesNotMatch(await headline.innerText(), /12 月全月|多花|少花/);
+    const monthlyBill = report.locator(".review-bill:not(.review-bill--annual)");
+    await monthlyBill.getByRole("heading", { name: "1月账单", exact: true }).waitFor();
+    assert.match((await monthlyBill.innerText()).replace(/\s+/g, " "), /¥650[.]00.*较上月同期 多花 30% ↑/);
     const takeout = report.locator(".review-spend-entry").filter({ has: page.getByRole("button", { name: "外卖", exact: true }) });
     assert.match(await takeout.innerText(), /¥650[.]00/);
-    assert.doesNotMatch(await takeout.innerText(), /较上月|¥50[.]00/);
+    assert.match((await takeout.innerText()).replace(/\s+/g, " "), /较上月同期 \+¥150[.]00/);
     await takeout.getByRole("button", { name: "外卖", exact: true }).click();
     await takeout.getByText("午餐外卖", { exact: true }).waitFor();
-    assert.equal(await takeout.locator(".review-detail-period").count(), 1);
-    assert.doesNotMatch(await takeout.innerText(), /2025 年 12 月/);
+    assert.equal(await takeout.locator(".review-detail-period").count(), 2);
+    await takeout.getByText(/2025 年 12 月 1–22 日/).waitFor();
+    assert.match((await takeout.innerText()).replace(/\s+/g, " "), /2025 年 12 月 1–22 日.*1 笔支出/);
     for (const [detail, amount] of [["", "12000"], ["外卖", "6000"]]) {
       await report.getByRole("button", { name: "年度分类预算", exact: true }).click();
       const editor = page.getByRole("dialog");

@@ -67,7 +67,7 @@ describe("overview review summary", () => {
 });
 
 describe("monthly review and budgets", () => {
-  it("shows spending to date and its largest category without month-over-month changes while the month is open", () => {
+  it("compares equal dates in an open month and only includes transactions through today", () => {
     const items: Transaction[] = [
       ...transactions,
       { ...transactions[0], id: "prior", date: "2026-10-09T12:00", amountCents: 1200 },
@@ -75,10 +75,10 @@ describe("monthly review and budgets", () => {
       { ...transactions[0], id: "future", date: "2026-11-29T12:00", amountCents: 200000, category: "居住与家用" },
     ];
     const html = renderToStaticMarkup(<MonthlyReview {...editor} transactions={items} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
-    expect(html).toContain(`class="review-headline-title">本月已记净支出 ${formatMoney(1800)}`);
-    expect(html).toContain("本月截至 11 月 21 日");
-    expect(html).toContain(`已分类支出最多：食品酒水 ${formatMoney(1800)}`);
-    expect(html).not.toMatch(/较上月|比上月|全月对比/);
+    expect(html).toContain(`11月账单</h2><p class="review-bill-amount"><span class="sr-only">月度净支出 </span>${formatMoney(1800)}`);
+    expect(html).toMatch(/较上月同期 多花 .*data-direction="up">50%/);
+    expect(html).toContain("本月多花在哪？");
+    expect(html).toContain("<dt>较上月同期</dt>");
   });
 
   it("compares both calendar months in full when reviewing a finished month", () => {
@@ -87,24 +87,27 @@ describe("monthly review and budgets", () => {
       { ...transactions[0], id: "prior", date: "2026-09-30T12:00", amountCents: 1200 },
     ];
     const html = renderToStaticMarkup(<MonthlyReview {...editor} month="2026-10" transactions={items} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
-    expect(html).toContain(`比上月多花 ${formatMoney(600)}`);
-    expect(html).toContain("2026 年 10 月全月，和 9 月全月对比");
-    expect(html).toContain("增加最多：食品酒水");
+    expect(html).toMatch(/较上月 多花 .*data-direction="up">50%/);
     expect(html).toContain("<dt>较上月</dt>");
   });
 
-  it("shows the actual net spend and largest classified expense when the prior period is missing", () => {
+  it("shows actual net spending, balances and quiet placeholders when comparisons are missing", () => {
     const html = renderToStaticMarkup(<MonthlyReview {...editor} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
-    expect(html).toContain(`本月已记净支出 ${formatMoney(1800)}`);
-    expect(html).toContain(`已分类支出最多：食品酒水 ${formatMoney(1800)}`);
-    expect(html).not.toContain("比上月");
+    expect(html).toContain(`月度净支出 </span>${formatMoney(1800)}`);
+    expect(html).toContain(`年度净支出 </span>${formatMoney(1800)}`);
+    expect(html).toContain(`本月结余 <span>${formatMoney(-1800)}</span>`);
+    expect(html).toContain(`年度结余 <span>${formatMoney(-1800)}</span>`);
+    expect(html).toContain("上月同期暂无账单");
+    expect(html).toContain("去年同期暂无账单");
+    expect(html).toContain("查看本月明细");
+    expect(html).not.toContain("review-bill-delta");
   });
 
-  it("puts the review conclusion in a standalone card before the charts and details", () => {
+  it("puts both bills in one card before the charts and details", () => {
     const html = renderToStaticMarkup(<MonthlyReview {...editor} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
     expect(html).toContain("月度复盘");
     expect(html).toMatch(/^<section\b/);
-    expect(html).toMatch(/<section[^>]+aria-label="月度复盘结论"[^>]*>.*?<\/section><section[^>]+aria-label="支出构成"/);
+    expect(html).toMatch(/<section[^>]+aria-label="月度和年度账单"[^>]*>.*?11月账单.*?2026 年度账单.*?<\/section><section[^>]+aria-label="支出构成"/);
     expect(html).not.toContain("对比区间");
     expect(html).toContain("调整 12 月预算");
   });
@@ -112,21 +115,21 @@ describe("monthly review and budgets", () => {
   it("distinguishes a missing prior statement from a confirmed zero", () => {
     const items = [{ ...transactions[0], date: "2026-10-09T12:00" }];
     const render = (checkedMonths: string[]) => renderToStaticMarkup(<MonthlyReview {...editor} month="2026-10" transactions={items} checkedMonths={checkedMonths} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
-    expect(render([])).toContain("上月暂无记录");
-    expect(render(["2026-09"])).toContain(`比上月多花 ${formatMoney(1800)}`);
+    expect(render([])).toContain("上月暂无账单");
+    expect(render(["2026-09"])).toContain(`data-direction="up">${formatMoney(1800)}`);
   });
 
   it("keeps prior category details available for a finished month with no records of its own", () => {
     const items = [{ ...transactions[0], date: "2026-09-30T12:00" }];
     const html = renderToStaticMarkup(<MonthlyReview {...editor} month="2026-10" transactions={items} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
-    expect(html).toContain("本月暂无记录");
+    expect(html).toContain("本月暂无账单");
     expect(html).toContain("食品酒水</button>");
     expect(html).not.toContain("<dt>较上月</dt>");
   });
 
   it("shows a current budget variance and the annual remaining amount", () => {
     const budgets = setAnnualBudget([], { category: "食品酒水" }, "2026-01", 12_000);
-    expect(renderToStaticMarkup(<MonthlyReview {...editor} budgets={budgets} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />)).toContain(`>超出</dt><dd class="text-danger">${formatMoney(800)}`);
+    expect(renderToStaticMarkup(<MonthlyReview {...editor} budgets={budgets} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />)).toContain(`>超预算</dt><dd class="text-danger">${formatMoney(800)}`);
     expect(renderToStaticMarkup(<AnnualBudgetEditor {...editor} budgets={budgets} />)).toContain(`剩余 ${formatMoney(10_200)}`);
   });
 
