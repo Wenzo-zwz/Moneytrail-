@@ -51,8 +51,11 @@ describe("spending trend", () => {
     onOpenMonth: () => {},
     throughDate: "2026-03-12",
   };
-  it("offers a custom range and a selected category", () => {
+  it("keeps the custom dates collapsed and the category selector available", () => {
     const html = renderToStaticMarkup(<SpendingTrend {...base} points={[]} />);
+    const panelId = html.match(/aria-expanded="false" aria-controls="([^"]+)">筛选/)?.[1];
+    expect(panelId).toBeDefined();
+    expect(html).toContain(`id="${panelId}" class="review-trend-date-panel" hidden=""`);
     expect(html).toContain("起始月份");
     expect(html).toContain("结束月份");
     expect(html).toContain('value="2025-12"');
@@ -60,6 +63,7 @@ describe("spending trend", () => {
     expect(html).toContain("应用区间");
     expect(html).toContain('aria-label="趋势分类"');
     expect(html).toContain('value="食品酒水" selected=""');
+    expect(html.indexOf('aria-label="趋势分类"')).toBeGreaterThan(html.indexOf("</form></div>"));
   });
 
   it("leaves missing months unconnected and marks incomplete data", () => {

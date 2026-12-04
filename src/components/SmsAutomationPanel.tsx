@@ -1,12 +1,11 @@
 import SmsClassificationTools from "./SmsClassificationTools";
 import SmsShortcutSetup from "./SmsShortcutSetup";
 import SmsActivitySummary from "./SmsActivitySummary";
-import { getCompatibleBankActivityTemplate, getCompatibleSmsShortcutTemplate } from "../lib/bankOnboarding";
 import { getReleasedBankSmsV4 } from "../lib/bankRulesV4";
 import { categoryText, DetailField, IncomeCategoryField, RefundOriginalField, TransactionDateInput } from "./TransactionMetadata";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, KeyRound, LockKeyhole, MessageSquare, RefreshCw, ShieldCheck, Smartphone, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, KeyRound, MessageSquare, RefreshCw, ShieldCheck, Smartphone, X } from "lucide-react";
 import { CATEGORIES, formatMoney, isValidLocalDateTime, parseAmount, type Transaction } from "../lib/ledger";
 import { readCloudConfig } from "../lib/cloudConfig";
 import type { CloudStore } from "../lib/cloudStore";
@@ -27,6 +26,7 @@ interface SmsAutomationPanelProps {
   store: CloudStore;
   onRulesChanged?: () => void;
   pendingOnly?: boolean;
+  initialSection?: "setup";
 }
 type Result = { owner: string; key: string; config: SmsConfig | null; inbox: SmsInbox; preferences: SmsPreferences | null; preferencesError: string | null };
 type Failure = { owner: string; key: string; setup: boolean; message: string };
@@ -37,7 +37,8 @@ const defaultPreferences: SmsPreferences = { mode: "auto", category_depth: "prim
 const categoryShortcutFile = "moneytrail-bank-sms-category-beta.unsigned.plist";
 const categoryShortcutDownload = `${import.meta.env.BASE_URL}shortcuts/${categoryShortcutFile}`;
 const signedShortcutFile = "MoneyTrail-SMS-Category-Beta.shortcut";
-const signCategoryShortcut = `cd ~/Downloads && shortcuts sign --mode anyone --input ${categoryShortcutFile} --output ${signedShortcutFile}`;
+const unsignedBinary = "MoneyTrail-SMS-Category-Beta.unsigned.shortcut";
+const signCategoryShortcut = `cd ~/Downloads && plutil -convert binary1 -o ${unsignedBinary} ${categoryShortcutFile} && shortcuts sign --mode anyone --input ${unsignedBinary} --output ${signedShortcutFile}`;
 
 function receivedTime(value: string | null) {
   if (!value) return "尚未收到短信";
@@ -171,7 +172,7 @@ function SmsRecordingOptions({ preferences, iphoneAvailable, disabled, onChange 
   </>;
 }
 
-export default function SmsAutomationPanel({ client, userId, projectUrl, onBack, store, onRulesChanged, pendingOnly = false }: SmsAutomationPanelProps) {
+export default function SmsAutomationPanel({ client, userId, projectUrl, onBack, store, onRulesChanged, pendingOnly = false, initialSection }: SmsAutomationPanelProps) {
   const syncState = useSyncExternalStore(store.subscribeState, store.getState);
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
@@ -181,10 +182,14 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const [setupBank, setSetupBank] = useState<{ owner: string; code: SmsBankCode }>({ owner: userId, code: "icbc" });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [setupOpen, setSetupOpen] = useState(initialSection === "setup");
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [classificationOpen, setClassificationOpen] = useState(false);
   const [secret, setSecret] = useState<{ owner: string; value: string } | null>(null);
   const [revealed, setRevealed] = useState(false);
   const pendingHeading = useRef<HTMLHeadingElement>(null);
   const tokenDialog = useRef<HTMLDialogElement>(null);
+  const inboxRegion = useRef<HTMLElement>(null);
   const actionController = useRef<AbortController | null>(null);
   const ownerRef = useRef(userId);
   ownerRef.current = userId;
@@ -194,6 +199,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const config = current?.config;
   const inbox = current?.inbox;
   const storedPreferences = current?.preferences;
+  const setupFirst = initialSection === "setup";
   const settingsUnavailable = Boolean(current?.preferencesError);
   const iphoneMode = preferences.mode === "iphone";
   const categoryShortcutCompatible = isShortcutTemplateCompatible(projectUrl);
@@ -207,8 +213,6 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const token = secret?.owner === userId ? secret.value : "";
   const selectedSetupBank = setupBank.owner === userId ? setupBank.code : "icbc";
   const simpleTemplate = getReleasedBankSmsV4(projectUrl);
-  const selectedActivityTemplate = simpleTemplate ?? getCompatibleBankActivityTemplate(projectUrl, selectedSetupBank);
-  const selectedTemplate = selectedActivityTemplate ?? getCompatibleSmsShortcutTemplate(projectUrl, selectedSetupBank);
   const canConfirm = syncState.ready && !syncState.dirty && syncState.phase === "saved" && !syncState.recoveryError;
   const canRefreshLedger = syncState.ready && !syncState.dirty && syncState.phase !== "conflict" && !syncState.recoveryError;
   const publicConfig = readCloudConfig(import.meta.env);
@@ -316,6 +320,14 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
       return "记录方式已更新，仅对之后收到的短信生效。";
     });
   }
+  async function stopIntake() {
+    if (!window.confirm("停用接入后，手机上的接入令牌会立即失效，已有待确认短信仍可处理。确定停用吗？")) return;
+    await run(async signal => {
+      await revokeSmsToken(client, userId, signal);
+      clearSecret();
+      return "已停用接入，手机里的旧令牌立即失效。";
+    });
+  }
   async function copy(value: string, message: string) {
     const owner = userId;
     try { await navigator.clipboard.writeText(value); if (ownerRef.current === owner) setNotice(message); }
@@ -334,14 +346,18 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   }
   async function dismiss(id: string) { await run(async signal => { await dismissSms(client, userId, id, signal); return "已忽略这条短信，原文已移除。"; }); }
 
-  const inboxSection = inbox && <section className="sms-inbox" aria-labelledby={pendingOnly ? "sms-pending-title" : "sms-inbox-title"}>
+  const inboxSection = inbox && <section className="sms-inbox" aria-labelledby={pendingOnly ? "sms-pending-title" : "sms-inbox-title"} ref={inboxRegion} tabIndex={-1}>
     <div className="sms-section-heading">
       <div>
-        {!pendingOnly && <><p className="sms-eyebrow">YOUR MESSAGE INBOX</p><h2 id="sms-inbox-title">短信收件箱</h2></>}
+        {!pendingOnly && <h2 id="sms-inbox-title">短信收件箱</h2>}
         <p>{pendingOnly ? `共 ${inbox.total} 条待确认短信` : `${inbox.total} 条接收记录`}</p>
       </div>
       <button className="button secondary small" disabled={busy} onClick={pendingOnly ? refresh : () => void refreshInbox()} aria-label={pendingOnly ? "刷新待确认短信" : "刷新收件箱"}><RefreshCw size={15} />刷新</button>
     </div>
+    {!pendingOnly && config && <div className="sms-receipt-meta">
+      <span>最近接收 {receivedTime(config.last_received_at)}</span>
+      {config.pending_count > 0 && <span>{config.pending_count} 条待确认</span>}
+    </div>}
     {(pendingOnly ? inbox.total > 0 : (config?.pending_count ?? 0) > 0) && !canConfirm && <p className="sms-sync-hint" role="status">当前账本尚未完成同步。请先返回账本同步或处理冲突，再确认短信，避免覆盖本机修改。</p>}
     {inbox.items.length ? <div className="sms-messages">{inbox.items.map(item => <InboxCard key={`${userId}:${item.id}:${item.status}`} item={item} store={store} busy={busy} canConfirm={canConfirm} onConfirm={confirm} onDismiss={dismiss} />)}</div> : <div className="sms-inbox-empty">
       <MessageSquare size={30} />
@@ -354,31 +370,30 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
 
   return <main className="sms-shell">
     <div className={pendingOnly ? "sms-content sms-pending-content" : "sms-content"}>
-      <header className="sms-topbar"><span className="sms-brand"><span className="brand-mark" aria-hidden="true"><MessageSquare size={21} /></span><span><strong>Moneytrail</strong><small>PRIVATE CAPTURE</small></span></span><button className="button ghost" onClick={() => { clearSecret(); onBack(); }}><ArrowLeft size={16} />{pendingOnly ? "返回总览" : "返回账本"}</button></header>
-      {pendingOnly ? <section className="sms-intro"><h1 id="sms-pending-title" ref={pendingHeading} tabIndex={-1}>待确认短信</h1></section> : <section className="sms-intro"><div><p className="sms-eyebrow">MONEYTRAIL / SMS AUTOMATION</p><h1>短信自动记账</h1><p>让银行短信，成为账本的起点。</p></div><span className="sms-privacy-tag"><LockKeyhole size={15} />仅进入当前账户</span></section>}
+      <header className="sms-topbar"><span className="sms-brand"><span className="brand-mark" aria-hidden="true"><MessageSquare size={21} /></span><strong>Moneytrail</strong></span><button className="button ghost" onClick={() => { clearSecret(); onBack(); }}><ArrowLeft size={16} />{pendingOnly ? "返回总览" : "返回账本"}</button></header>
+      {pendingOnly ? <section className="sms-intro"><h1 id="sms-pending-title" ref={pendingHeading} tabIndex={-1}>待确认短信</h1></section> : <section className="sms-intro"><h1>短信自动记账</h1>
+        {setupFirst && inbox && <button className="button ghost small" type="button" onClick={() => {
+          inboxRegion.current?.focus({ preventScroll: true });
+          inboxRegion.current?.scrollIntoView({ block: "start" });
+        }}>查看收件箱</button>}
+      </section>}
 
       <div className="sms-notice" role="status" aria-live="polite">{notice}</div>
       {canRefreshLedger && syncState.phase !== "saved" && syncState.phase !== "syncing" && <div className="sms-sync-hint" role="status"><p>首页账目尚未刷新。{syncState.message}</p><button className="button secondary small" disabled={busy} onClick={() => void refreshInbox()}><RefreshCw size={15} />重试账本同步</button></div>}
       {loading ? <section className="sms-state" role="status"><RefreshCw className="auth-spinning" size={24} /><h2>{pendingOnly ? "正在读取待确认短信" : "正在读取接入状态"}</h2>{!pendingOnly && <p>正在连接当前账户的短信收件箱。</p>}</section> : currentFailure ? <section className="sms-state"><ShieldCheck size={28} /><h2>{pendingOnly ? "暂时无法读取待确认短信" : currentFailure.setup ? "短信接入尚未开通" : "暂时无法读取短信接入"}</h2><p role="alert">{currentFailure.message}</p>{!pendingOnly && currentFailure.setup && <p>请联系应用维护者完成短信接入配置，已有账本仍可使用。</p>}<button className="button secondary" onClick={refresh}><RefreshCw size={16} />{pendingOnly ? "重试" : "重新检查"}</button></section> : pendingOnly ? inboxSection : config && inbox && <>
-        <section className="sms-overview" aria-label="短信接入概览"><article><span>接入状态</span><strong className={config.enabled ? "sms-enabled" : undefined}>{config.enabled ? "已启用" : "未启用"}</strong><small>{config.enabled ? "等待手机自动化发送短信" : "启用后，仍需配置一次 iPhone"}</small></article><article><span>最近接收</span><strong className="sms-receipt-time">{receivedTime(config.last_received_at)}</strong><small>收到新短信后，可在此核对接入是否成功</small></article><article><span>待确认</span><strong>{config.pending_count}<em>笔</em></strong><small>确认前，不计入账本</small></article></section>
-        <SmsActivitySummary client={client} userId={userId} refreshKey={revision} />
-        <details className="sms-guide"><summary>未收到或未识别时，怎么核对与补录？</summary><div>
-          <p>先确认银行已开通动账短信、实际发件人、自动化输入和运行权限。iOS 更新后需用新短信核对锁屏运行；“接入已启用”不能证明手机已触发。</p>
-          <p>服务端只能显示已接收记录。网络失败没有自动补传；恢复网络后先核对收件箱和账本，再决定补录。</p>
-          <p>返回账本 → 录入 → 粘贴银行短信，或在付款详情使用“截图记账”。截图入口当前用于支出；收入、退款和转账需手动核对。补录前对照金额、时间和已有记录，避免重复。</p>
-          <button type="button" className="button secondary small" onClick={onBack}>返回账本补录</button>
-        </div></details>
-        <SmsClassificationTools key={userId} client={client} userId={userId} store={store} busy={busy} canWrite={canConfirm} iphoneAvailable={Boolean(storedPreferences)} run={action => run(action, false)} onServerWrite={refresh} onRulesChanged={onRulesChanged} />
-        <div className={`sms-main-grid${config.enabled && config.pending_count > 0 ? " has-pending" : ""}`}>
-          <section className="sms-setup-card" aria-labelledby="sms-setup-title"><div className="sms-section-heading"><div><p className="sms-eyebrow">CAPTURE SETTINGS</p><h2 id="sms-setup-title">接收与记录</h2></div><Smartphone size={23} /></div><p className="sms-section-description">工行明确消费按下方方式处理。自动记录和 iPhone 确认模式下，工行明确工资自动入账。退款、其余收入及农中建招支出先待确认。</p>
+        <div className="sms-main-grid">
+          {!setupFirst && inboxSection}
+          <div className="sms-secondary">
+          <details className="sms-setup-card sms-disclosure" open={setupOpen} onToggle={event => setSetupOpen(event.currentTarget.open)}>
+            <summary><span>接收与记录 <small>{config.enabled ? "已启用" : "未启用"}</small></span><ChevronDown size={16} aria-hidden="true" /></summary>
+            <div className="sms-disclosure-body">
+            <p className="sms-section-description">退款、其他收入及农中建招支出先待确认。</p>
             <SmsRecordingOptions preferences={preferences} iphoneAvailable={Boolean(storedPreferences)} disabled={busy || settingsUnavailable} onChange={setPreferences} />
             {current?.preferencesError && <p className="sms-group-rule" role="alert">{current.preferencesError}</p>}
             <p className="sms-group-rule"><ShieldCheck size={15} />“财付通-群收款”始终待确认，由你判断是消费还是转账。</p>
-            <p className="sms-forward-consent">启用表示你同意：由自己配置的 iPhone 自动化，将筛选后的银行收支短信转发至当前慢慢记账账户。请勿转发验证码或其他私人短信。</p>
+            {!config.enabled && <p className="sms-forward-consent">启用表示你同意由自己配置的 iPhone 自动化，将筛选后的银行收支短信转发至当前账户。请勿转发验证码或其他私人短信。</p>}
             <div className="sms-setup-actions">{config.enabled ? <>
               <button className="button primary" disabled={busy || settingsUnavailable || !preferencesChanged} onClick={() => void saveRecordingMode()}>保存记录方式</button>
-              <button className="button secondary" disabled={busy || settingsUnavailable} onClick={() => void createToken()}><KeyRound size={15} />更换接入令牌</button>
-              <button className="button ghost" disabled={busy} onClick={() => void run(async signal => { await revokeSmsToken(client, userId, signal); clearSecret(); return "已停用接入，手机里的旧令牌立即失效。已有待确认短信仍可处理。"; })}>停用接入</button>
             </> : <button className="button primary" disabled={busy || settingsUnavailable} onClick={() => void createToken()}><KeyRound size={16} />同意转发并启用</button>}</div>
             {iphoneMode ? <section className="sms-shortcut-setup" aria-labelledby="sms-category-shortcut-title">
               <h3 id="sms-category-shortcut-title">在 iPhone 上接入</h3>
@@ -397,16 +412,43 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
               <div className="sms-copy-field"><span>公开密钥（apikey）</span>{publicConfig?.url === projectUrl.replace(/\/$/, "") ? <><code>{publicConfig.publishableKey}</code><button className="button secondary small" onClick={() => void copy(publicConfig.publishableKey, "公开密钥已复制。")}><Copy size={14} />复制公开密钥</button></> : <p>请使用此 Supabase 项目的 Publishable key。不要填写 Secret key。</p>}</div>
               <p className="sms-guide-footnote">接入令牌仅允许提交短信，不能读取账本。请保存在自己的快捷指令中，不要分享。离线发送失败不会自动补传，已有短信也不会自动导入；漏记时仍可粘贴短信补录。</p>
             </div></details>}
-          </section>
-
-          {inboxSection}
+            {config.enabled && <details className="sms-guide">
+              <summary>管理接入<ChevronDown size={16} aria-hidden="true" /></summary>
+              <div>
+                <p className="sms-guide-intro">有效令牌可继续使用。更换或停用会使旧令牌失效。</p>
+                <div className="sms-setup-actions">
+                  <button className="button secondary" disabled={busy || settingsUnavailable} onClick={() => void createToken()}><KeyRound size={15} />更换接入令牌</button>
+                  <button className="button ghost" disabled={busy} onClick={() => void stopIntake()}>停用接入</button>
+                </div>
+              </div>
+            </details>}
+            </div>
+          </details>
+          {!setupFirst && <>
+            <details className="sms-setup-card sms-disclosure" open={diagnosticsOpen} onToggle={event => setDiagnosticsOpen(event.currentTarget.open)}>
+              <summary><span>接收诊断</span><ChevronDown size={16} aria-hidden="true" /></summary>
+              {diagnosticsOpen && <div className="sms-disclosure-body">
+                <SmsActivitySummary client={client} userId={userId} refreshKey={revision} />
+                <details className="sms-guide"><summary>未收到或未识别时，怎么核对与补录？</summary><div>
+                  <p>先确认真实发件人、自动化输入和运行权限。用新短信检查最近接收时间，接入已启用仅表示服务器可接收。</p>
+                  <p>发送失败不会自动补传。先核对收件箱和账本，再通过「导入与补录」粘贴短信或识别付款截图。</p>
+                  <button type="button" className="button secondary small" onClick={onBack}>返回账本补录</button>
+                </div></details>
+              </div>}
+            </details>
+            <details className="sms-setup-card sms-disclosure" open={classificationOpen} onToggle={event => setClassificationOpen(event.currentTarget.open)}>
+              <summary><span>分类与历史整理</span><ChevronDown size={16} aria-hidden="true" /></summary>
+              {classificationOpen && <SmsClassificationTools key={userId} client={client} userId={userId} store={store} busy={busy} canWrite={canConfirm} iphoneAvailable={Boolean(storedPreferences)} run={action => run(action, false)} onServerWrite={refresh} onRulesChanged={onRulesChanged} />}
+            </details>
+          </>}
+          </div>
+          {setupFirst && inboxSection}
         </div>
       </>}
       {!pendingOnly && <footer className="sms-footer"><ShieldCheck size={14} /><p>账本与收件箱按账户隔离。入账后移除原文，脱敏凭据长期保留在账本中；历史记录可能没有凭据。忽略不会新增账目或凭据。</p></footer>}
     </div>
     {!pendingOnly && <dialog className="sms-token-dialog" ref={tokenDialog} onCancel={clearSecret} onClose={clearSecret} aria-labelledby="sms-token-title">
       <div className="sms-token-heading"><KeyRound size={25} /><button className="icon-button" aria-label="关闭令牌窗口" onClick={clearSecret}><X size={18} /></button></div>
-      <p className="sms-eyebrow">YOUR PRIVATE INGESTION KEY</p>
       <h2 id="sms-token-title">接入令牌，仅显示这一次</h2>
       <p>请先复制并保存令牌，再填写到手机快捷指令中。关闭后无法再次查看，可通过更换令牌重新生成。</p>
       <div className="sms-token-value"><code>{revealed ? token : "mt_sms_••••••••••••••••••••••••"}</code></div>
@@ -414,10 +456,6 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
         <button className="button secondary" onClick={() => void copy(token, "接入令牌已复制，请粘贴到自己的快捷指令中。")}><Copy size={16} />复制令牌</button>
         <button className="button ghost" onClick={() => setRevealed(value => !value)}>{revealed ? <EyeOff size={16} /> : <Eye size={16} />}{revealed ? "隐藏令牌" : "显示令牌"}</button>
       </div>
-      {iphoneMode ? <p>保存后按「在 iPhone 上接入」的步骤签名并安装分类确认快捷指令。{categoryShortcutCompatible && <> <a className="button secondary small" href={categoryShortcutDownload} download={categoryShortcutFile}>下载未签名快捷指令</a></>}</p> : <>
-        {selectedTemplate && <p>复制后，<a className="button secondary small" href={selectedTemplate.url} target="_blank" rel="noopener noreferrer">{selectedActivityTemplate ? "打开收支模板安装页" : "打开支出模板安装页"}</a>，安装「{selectedTemplate.name}」并在导入问题中粘贴自己的令牌。{selectedActivityTemplate ? "此模板支持五家银行收支，工行明确工资按记录方式处理。" : "此旧版仅接收支出，收入请使用下方的收入与支出快捷指令。"}</p>}
-        {!selectedActivityTemplate && <p>收支新版的匹配规则和制作步骤在下方接入指引中；已有有效令牌可直接沿用。</p>}
-      </>}
       <p className="sms-token-warning">令牌持有者可向你的收件箱提交短信。请勿发到聊天、公开仓库或分享链接中。</p>
       <button className="button primary sms-token-done" onClick={clearSecret}><Check size={16} />我已保存</button>
     </dialog>}

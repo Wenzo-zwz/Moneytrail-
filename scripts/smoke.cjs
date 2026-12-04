@@ -68,6 +68,21 @@ async function openCapture(page, mobile = false) {
   await page.getByRole("button", { name: "导入与补录", exact: true }).click();
 }
 
+async function expandDetails(scope, title) {
+  const summary = scope.getByText(title, { exact: true });
+  if (!await summary.evaluate(element => element.closest("details").open)) await summary.click();
+}
+
+function transactionEntry(page, merchant) {
+  return page.locator(".transaction-entry").filter({ has: page.getByText(merchant, { exact: true }) });
+}
+
+async function transactionAction(page, merchant, action = "编辑") {
+  const entry = transactionEntry(page, merchant);
+  if (await entry.getAttribute("open") === null) await entry.locator("summary.transaction-row").click();
+  await entry.getByRole("button", { name: `${action}${merchant}`, exact: true }).click();
+}
+
 async function noOverflow(page, where) {
   const dimensions = await page.evaluate(() => ({
     body: document.documentElement.scrollWidth,
@@ -105,6 +120,7 @@ async function addManual(page, values = {}) {
   await modal
     .getByLabel("发生时间", { exact: true })
     .fill(values.date || "2026-10-22T12:30");
+  if (values.kind === "transfer") await expandDetails(modal, "更多信息");
   await modal
     .getByLabel("一级分类", { exact: true })
     .selectOption(values.category || "食品酒水");
@@ -189,6 +205,11 @@ async function visualReviewWorkflow(browser) {
     const donut = report.getByRole("region", { name: "支出构成", exact: true });
     const trend = report.getByRole("region", { name: "支出趋势", exact: true });
     const details = report.getByRole("region", { name: "分类明细", exact: true });
+    assert.equal(await details.locator(".review-detail").count(), 0, "details are hidden until a primary group opens");
+    const income = details.locator(".review-income-details");
+    assert.equal(await income.getByText("已记录收入", { exact: true }).isVisible(), false);
+    await expandDetails(details, "收入与收支对比");
+    assert.match((await income.innerText()).replace(/\s+/g, " "), /已记录收入\s*¥2,600[.]00.*较上月同期 \+¥200[.]00/);
     const summary = await bills.boundingBox();
     assert(summary, "monthly and annual bills are visible");
     for (const region of [donut, trend, details]) {
@@ -217,6 +238,8 @@ async function visualReviewWorkflow(browser) {
     assert.doesNotMatch(await details.innerText(), /9 月 1–30 日/, "active month detail must not compare against all of September");
     assert.equal(await trend.getByRole("combobox", { name: "趋势分类", exact: true }).inputValue(), "食品酒水");
     assert.equal(await trend.locator(".review-trend-point[data-month='2026-10']").getAttribute("data-amount-cents"), "50000", "trend uses net spending and excludes future receipts");
+    assert.equal(await trend.getByLabel("起始月份", { exact: true }).isVisible(), false);
+    await trend.getByRole("button", { name: "筛选", exact: true }).click();
     await trend.getByLabel("起始月份", { exact: true }).fill("2025-12");
     await trend.getByLabel("结束月份", { exact: true }).fill("2026-10");
     await trend.getByRole("button", { name: "应用区间", exact: true }).click();
@@ -304,26 +327,24 @@ async function reviewNavigationWorkflow(browser) {
     await page.reload({ waitUntil: "networkidle" });
     const nav = page.locator(".mobile-nav");
     assert.deepEqual((await nav.getByRole("button").allTextContents()).map(label => label.trim()), ["总览", "账目", "复盘", "设置"]);
+    await page.getByRole("heading", { level: 1, name: "总览", exact: true }).waitFor();
     await page.getByRole("button", { name: "记一笔", exact: true }).waitFor();
-    const summary = page.locator("button.review-summary");
+    assert.equal(await page.locator("button.review-summary").count(), 0, "the overview gives the Review page a single navigation entry");
     await page.locator("#month").fill("2026-11");
-    let preview = await summary.innerText();
-    assert.match(preview, /食品酒水.*400[.]00/, "overview review cuts off future-dated spending");
-    assert.match(preview, /待分类.*100[.]00.*20\s*%/, "uncategorized net spending uses the same cutoff");
-    await summary.click();
+    await money(page, ".hero-amount", 13500);
+    await go(page, "复盘", true);
+    await page.getByRole("heading", { level: 1, name: "复盘", exact: true }).waitFor();
     const currentReport = page.locator(".review-card");
     await currentReport.waitFor();
+    await money(page, ".review-bill:not(.review-bill--annual) .review-bill-amount", 500);
     assert.equal(await currentReport.getByRole("button", { name: "交通出行", exact: true }).count(), 0);
     await go(page, "总览", true);
     await page.locator("#month").fill("2026-10");
-    preview = await summary.innerText();
-    assert.match(preview, /已分类支出最多/);
-    assert.match(preview, /居住与家用.*8,000[.]00/);
-    assert.match(preview, /待分类.*3,000[.]00/);
-    assert.match(preview, /25(?:[.]0+)?\s*[%％]/);
-    await summary.click();
+    await money(page, ".hero-amount", 12000);
+    await go(page, "复盘", true);
     await page.locator(".review-card").waitFor();
     assert.equal(await page.locator("#month").inputValue(), "2026-10");
+    await money(page, ".review-bill:not(.review-bill--annual) .review-bill-amount", 12000);
     await page.getByRole("button", { name: "记一笔", exact: true }).waitFor();
     await noOverflow(page, "390px independent monthly review");
 
@@ -335,6 +356,7 @@ async function reviewNavigationWorkflow(browser) {
     await page.locator(".review-card").waitFor();
 
     await go(page, "账目", true);
+    await page.getByRole("heading", { level: 1, name: "账目", exact: true }).waitFor();
     await page.getByRole("button", { name: "导入与补录", exact: true }).click();
     for (const name of ["粘贴银行短信", "截图记账", "导入账单"]) {
       await page.getByRole("tab", { name, exact: true }).waitFor();
@@ -385,7 +407,7 @@ async function fullWorkflow(browser) {
       "manual expense, linked refund, and repayment produce net spending 30.00",
     );
 
-    await page.getByRole("button", { name: "设置月预算", exact: true }).click();
+    await page.getByRole("button", { name: "设置预算", exact: true }).click();
     await page.getByLabel("每月计划花费（元）").fill("1000");
     await page.getByRole("button", { name: "保存预算", exact: true }).click();
     await page.waitForFunction(
@@ -436,7 +458,7 @@ async function fullWorkflow(browser) {
       true,
     );
     await page
-      .getByRole("button", { name: "清空待确认记录", exact: true })
+      .getByRole("button", { name: "清空本次导入", exact: true })
       .click();
     passed(
       "SMS extracts transaction amount, requires confirmation, and warns on duplicate",
@@ -520,19 +542,24 @@ async function fullWorkflow(browser) {
 
     await go(page, "账目");
     page.once("dialog", (dialog) => dialog.dismiss());
-    await page
-      .getByRole("button", { name: "删除测试咖啡店", exact: true })
-      .click();
+    await transactionAction(page, "测试咖啡店", "删除");
     await countIs(page, 5);
     page.once("dialog", (dialog) => dialog.accept());
-    await page
-      .getByRole("button", { name: "删除测试咖啡店", exact: true })
-      .click();
+    await transactionAction(page, "测试咖啡店", "删除");
     await countIs(page, 4);
     await noOverflow(page, "desktop populated transactions");
     passed(
       "deletion requires confirmation and canceled deletion preserves record",
     );
+
+    const exportMonth = page.getByRole("button", { name: "导出本月", exact: true });
+    assert.equal(await exportMonth.isVisible(), false);
+    await expandDetails(page, "更多操作");
+    const csvDownload = page.waitForEvent("download");
+    await exportMonth.click();
+    const monthlyExport = await csvDownload;
+    assert.match(await readFile(await monthlyExport.path(), "utf8"), /测试超市/);
+    passed("the ledger keeps monthly CSV export under 更多操作");
 
     await go(page, "总览");
     await page.screenshot({
@@ -597,12 +624,11 @@ async function mobileWorkflow(browser) {
     await money(page, ".hero-amount", 38.5);
     await go(page, "账目", true);
     await noOverflow(page, "mobile populated transactions");
-    assert.equal(
-      await page
-        .getByRole("button", { name: "编辑手机端午餐", exact: true })
-        .isVisible(),
-      true,
-    );
+    const entry = transactionEntry(page, "手机端午餐");
+    const edit = entry.getByRole("button", { name: "编辑手机端午餐", exact: true });
+    assert.equal(await edit.isVisible(), false, "the row starts with its actions collapsed");
+    await entry.locator("summary.transaction-row").click();
+    assert.equal(await edit.isVisible(), true);
     await page.screenshot({
       path: path.join(ARTIFACTS, "mobile-transactions.png"),
       fullPage: true,
@@ -629,8 +655,7 @@ async function mobileTransactionEditorWorkflow(browser) {
     })), { key: KEY, initial });
     await page.reload({ waitUntil: "networkidle" });
     await go(page, "账目", true);
-    const edit = page.getByRole("button", { name: `编辑${initial.merchant}`, exact: true });
-    await edit.click();
+    await transactionAction(page, initial.merchant);
     const editor = page.getByRole("dialog");
     const date = editor.getByLabel("发生时间", { exact: true });
     const merchant = editor.getByLabel("商户 / 对方", { exact: true });
@@ -638,11 +663,11 @@ async function mobileTransactionEditorWorkflow(browser) {
     const subcategory = editor.getByRole("combobox", { name: "二级分类（可选）", exact: true });
     const custom = editor.getByLabel("自定义二级分类", { exact: true });
     const save = editor.getByRole("button", { name: "确认保存", exact: true });
+    await expandDetails(editor, "更多信息");
     assert.equal(await date.getAttribute("type"), "datetime-local");
     assert.equal(await editor.locator("input[list]").count(), 0, "the editor must use a native select for predefined subcategories");
     assert.equal(await category.inputValue(), "待分类");
-    assert.equal(await subcategory.isDisabled(), true);
-    assert.equal(await subcategory.locator("option:checked").innerText(), "请先选择一级分类");
+    assert.equal(await subcategory.count(), 0, "no secondary selector is shown before choosing a primary category");
     await category.selectOption("食品酒水");
     assert.equal(await subcategory.isEnabled(), true);
     assert.deepEqual(await subcategory.locator("option").allTextContents(), [
@@ -675,7 +700,8 @@ async function mobileTransactionEditorWorkflow(browser) {
     assert.equal(saved.date, initial.date);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await edit.click();
+    await transactionAction(page, initial.merchant);
+    await expandDetails(editor, "更多信息");
     assert.equal(await subcategory.inputValue(), "食品采购");
     await subcategory.selectOption({ label: "自定义…" });
     await custom.fill("值班夜宵");
@@ -683,7 +709,8 @@ async function mobileTransactionEditorWorkflow(browser) {
     await editor.waitFor({ state: "detached" });
     await page.reload({ waitUntil: "networkidle" });
     await go(page, "账目", true);
-    await edit.click();
+    await transactionAction(page, initial.merchant);
+    await expandDetails(editor, "更多信息");
     assert.equal(await subcategory.locator("option:checked").innerText(), "自定义…");
     assert.equal(await custom.inputValue(), "值班夜宵");
     await page.screenshot({ path: path.join(ARTIFACTS, "mobile-transaction-editor.png"), fullPage: true, animations: "disabled" });
@@ -714,6 +741,7 @@ async function localLifeDetailsAndEvidence(browser) {
       await page.getByRole("button", { name: "修改信息", exact: true }).click();
       let editor = page.getByRole("dialog");
       await editor.getByLabel("一级分类", { exact: true }).selectOption("食品酒水");
+      await expandDetails(editor, "更多信息");
       await editor.getByLabel("二级分类（可选）", { exact: true }).selectOption("堂食聚餐");
       await editor.getByRole("button", { name: "确认保存", exact: true }).click();
       await selection.check();
@@ -725,6 +753,7 @@ async function localLifeDetailsAndEvidence(browser) {
       await addManual(page, { merchant: "用途未细分", amount: "10.00" });
       await addManual(page, { kind: "refund", merchant: "本次退款", amount: "5.00", linkedTransactionId: captured.id });
       await go(page, "总览", mobile);
+      await expandDetails(page, "分类净支出");
       const group = page.locator(".category-group").filter({ has: page.getByText("食品酒水", { exact: true }) });
       await group.locator("summary").click();
       assert.match(await group.textContent(), /堂食/); assert.match(await group.textContent(), /未细分/);
@@ -735,9 +764,10 @@ async function localLifeDetailsAndEvidence(browser) {
       await page.getByPlaceholder("搜索商户、备注…").fill("堂食");
       assert.equal(await page.locator(".transaction-row").count(), 2);
       await page.getByPlaceholder("搜索商户、备注…").fill("美团");
-      await page.getByRole("button", { name: `编辑${captured.merchant}`, exact: true }).click();
+      await transactionAction(page, captured.merchant);
       editor = page.getByRole("dialog");
-      await editor.getByText("查看脱敏短信凭据", { exact: true }).click();
+      await expandDetails(editor, "更多信息");
+      await expandDetails(editor, "查看脱敏短信凭据");
       const evidence = await editor.locator(".sms-evidence").textContent();
       assert.match(evidence, /工商银行/); assert(!evidence.includes("7890")); assert(!evidence.includes("12,345.94"));
       await page.screenshot({ path: path.join(ARTIFACTS, `local-life-evidence-${mobile ? 390 : 1440}.png`), fullPage: true, animations: "disabled" });
@@ -777,7 +807,19 @@ async function mobileCategoryChartWorkflow(browser) {
       }));
     }, { key: KEY });
     await page.reload({ waitUntil: "networkidle" });
-    const chart = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "钱都花在哪了", exact: true }) });
+    const browse = page.getByText("分类净支出", { exact: true });
+    const recent = page.getByRole("heading", { name: "最近账目", exact: true });
+    const openPending = page.getByRole("button", { name: "去整理", exact: true });
+    const reconciliation = page.getByText("账单核对", { exact: true });
+    const [browsePosition, recentPosition, pendingPosition, reconciliationPosition] = await Promise.all([
+      browse.boundingBox(), recent.boundingBox(), openPending.boundingBox(), reconciliation.boundingBox(),
+    ]);
+    assert(browsePosition && recentPosition && pendingPosition && reconciliationPosition
+      && pendingPosition.y < recentPosition.y && recentPosition.y < browsePosition.y && recentPosition.y < reconciliationPosition.y,
+      "the pending action and recent records precede full category browsing and statement reconciliation");
+    const chart = page.locator("details").filter({ has: browse });
+    assert.equal(await chart.locator(".category-row").first().isVisible(), false);
+    await expandDetails(page, "分类净支出");
     const row = chart.locator(".category-row").filter({ hasText: "居住与家用" });
     const name = await row.locator(".category-name").boundingBox();
     const amount = await row.locator(".category-amount").boundingBox();
@@ -786,18 +828,19 @@ async function mobileCategoryChartWorkflow(browser) {
     assert(Math.abs(name.y - amount.y) < 2 && amount.x >= name.x + name.width, "the category label and amount fit on the first row");
     assert(bar.y >= Math.max(name.y + name.height, amount.y + amount.height) + 1, "the category bar is on its own row below the label and amount");
     assert.equal(await chart.locator(".category-row").filter({ hasText: "待分类" }).count(), 0);
-    const pending = chart.locator(".category-pending");
-    await pending.getByText(/2\s*笔/).waitFor();
-    await pending.getByText(/3,534[.]59/).waitFor();
+    await page.getByText(/2\s*笔待分类/).waitFor();
+    await page.getByText(/3,534[.]59/).waitFor();
     await money(page, ".hero-amount", 12979.14);
     await noOverflow(page, "320px category chart");
 
     await go(page, "账目", true);
     await page.getByLabel("搜索商户或备注").fill("旧搜索");
+    await expandDetails(page, "筛选");
     await page.getByLabel("筛选分类").selectOption("居住与家用");
     await page.getByLabel("筛选记录类型").selectOption("income");
     await go(page, "总览", true);
-    await pending.getByRole("button", { name: "去整理", exact: true }).click();
+    await openPending.click();
+    assert.equal(await page.getByLabel("筛选分类").isVisible(), true, "review action opens relevant ledger filters");
     assert.equal(await page.getByLabel("筛选分类").inputValue(), "待分类");
     assert.equal(await page.getByLabel("搜索商户或备注").inputValue(), "");
     assert.equal(await page.getByLabel("筛选记录类型").inputValue(), "spending");
@@ -830,7 +873,8 @@ async function annualCategoryBudgetWorkflow(browser) {
     const monthlyBill = report.locator(".review-bill:not(.review-bill--annual)");
     await monthlyBill.getByRole("heading", { name: "1月账单", exact: true }).waitFor();
     assert.match((await monthlyBill.innerText()).replace(/\s+/g, " "), /¥650[.]00.*较上月同期 多花 30% ↑/);
-    const takeout = report.locator(".review-spend-entry").filter({ has: page.getByRole("button", { name: "外卖", exact: true }) });
+    await report.getByRole("button", { name: "食品酒水", exact: true }).click();
+    const takeout = report.locator(".review-spend-entry.review-detail").filter({ has: page.getByRole("button", { name: "外卖", exact: true }) });
     assert.match(await takeout.innerText(), /¥650[.]00/);
     assert.match((await takeout.innerText()).replace(/\s+/g, " "), /较上月同期 \+¥150[.]00/);
     await takeout.getByRole("button", { name: "外卖", exact: true }).click();
@@ -899,7 +943,7 @@ async function refundRelinkDatabaseRegression(browser) {
       await page.evaluate(({ key, initial }) => localStorage.setItem(key, JSON.stringify(initial)), { key: KEY, initial });
       await page.reload({ waitUntil: "networkidle" });
       await go(page, "账目", mobile);
-      await page.getByRole("button", { name: "编辑已有退款", exact: true }).click();
+      await transactionAction(page, "已有退款");
       let editor = page.getByRole("dialog");
       await editor.getByLabel("关联原消费（可选）").selectOption(original.id);
       await editor.getByRole("button", { name: "确认保存", exact: true }).click();
@@ -916,11 +960,12 @@ async function refundRelinkDatabaseRegression(browser) {
       await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify(saved)), { key: KEY, saved: saved.data });
       await page.reload({ waitUntil: "networkidle" });
       await go(page, "账目", mobile);
-      await page.getByRole("button", { name: "编辑已有退款", exact: true }).click();
+      await transactionAction(page, "已有退款");
       editor = page.getByRole("dialog");
-      assert.equal(await editor.getByLabel("二级分类（可选）", { exact: true }).isDisabled(), true);
+      await expandDetails(editor, "更多信息");
+      assert.equal(await editor.getByLabel("二级分类（可选）", { exact: true }).count(), 0);
       assert.equal(await editor.getByText("消费平台", { exact: true }).count(), 0);
-      await editor.getByText("查看脱敏短信凭据", { exact: true }).click();
+      await expandDetails(editor, "查看脱敏短信凭据");
       assert.match(await editor.locator(".sms-evidence").textContent(), /退款自己的凭据/);
       assert.deepEqual(errors, []);
       await context.close(); context = undefined;
@@ -1008,9 +1053,7 @@ async function ledgerRegressions(browser) {
       linkedTransactionId: original.id,
     });
     await go(page, "账目");
-    await page
-      .getByRole("button", { name: "编辑关联原消费", exact: true })
-      .click();
+    await transactionAction(page, "关联原消费");
     const editor = page.getByRole("dialog");
     await editor.getByLabel("类型", { exact: true }).selectOption("transfer");
     await editor.getByRole("button", { name: "确认保存", exact: true }).click();
@@ -1039,6 +1082,7 @@ async function ledgerRegressions(browser) {
       "changing linked expense into transfer clears refund link and survives reload",
     );
 
+    await expandDetails(page, "账单核对");
     await page
       .getByRole("button", { name: "我已核对本月账单", exact: true })
       .click();
@@ -1059,7 +1103,8 @@ async function ledgerRegressions(browser) {
       (await data(page)).billCheckedMonths.includes("2026-10"),
       false,
     );
-    assert.match(await page.locator(".hero-footer").textContent(), /待核对/);
+    await expandDetails(page, "账单核对");
+    await page.getByRole("button", { name: "我已核对本月账单", exact: true }).waitFor();
     passed("adding a transaction invalidates manually reconciled month");
 
     await openCapture(page);
@@ -1164,9 +1209,7 @@ async function staleEditorRegression(browser) {
   try {
     await addManual(page, { merchant: "跨页原记录" });
     await go(page, "账目");
-    await page
-      .getByRole("button", { name: "编辑跨页原记录", exact: true })
-      .click();
+    await transactionAction(page, "跨页原记录");
     let editor = page.getByRole("dialog");
     await editor.getByLabel("金额（元）", { exact: true }).fill("49.99");
 
@@ -1193,7 +1236,7 @@ async function staleEditorRegression(browser) {
 
     await editor.getByRole("button", { name: "关闭弹窗", exact: true }).click();
     await go(page, "账目");
-    await page.getByRole("button", { name: "编辑另页更新记录", exact: true }).click();
+    await transactionAction(page, "另页更新记录");
     editor = page.getByRole("dialog");
     const evidenceChanged = await otherPage.evaluate((key) => {
       const value = JSON.parse(localStorage.getItem(key));
@@ -1205,9 +1248,7 @@ async function staleEditorRegression(browser) {
     await editor.getByText(/这笔记录已在其他页面修改或删除/).waitFor();
     assert.deepEqual(await data(page), evidenceChanged, "metadata-only updates must also invalidate a stale editor");
     await editor.getByRole("button", { name: "关闭弹窗", exact: true }).click();
-    await page
-      .getByRole("button", { name: "编辑另页更新记录", exact: true })
-      .click();
+    await transactionAction(page, "另页更新记录");
     editor = page.getByRole("dialog");
     await editor.getByLabel("金额（元）", { exact: true }).fill("59.99");
     const deleted = await otherPage.evaluate((key) => {

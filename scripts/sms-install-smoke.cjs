@@ -67,12 +67,12 @@ async function fixture(browser,app,service,width=393,{publishedSms=false}={}){
  await context.addInitScript(()=>{Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.__fixtureCopied=value;}}});});
  const page=await context.newPage();const errors=[];
  page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(10000);
- await page.goto(app.base+'?view=sms',{waitUntil:'networkidle',timeout:20000});
+ await page.goto(app.base+'?view=sms-setup',{waitUntil:'networkidle',timeout:20000});
  return{context,page,errors};
 }
 async function login(page,email='owner@example.test'){await page.getByLabel('邮箱',{exact:true}).fill(email);await page.getByLabel('密码',{exact:true}).fill('Fixture-password-123!');await page.getByRole('button',{name:'登录我的账本',exact:true}).click();await page.getByRole('heading',{name:'短信自动记账',exact:true}).waitFor();}
 async function safe(page,service,errors){assert.deepEqual(errors,[]);assert.deepEqual(service.errors,[]);const storage=await page.evaluate(()=>[...Object.values(localStorage),...Object.values(sessionStorage)].join('\n'));for(const token of service.secrets)assert(!storage.includes(token));assert.deepEqual(service.books.get(A),empty());assert.deepEqual(service.books.get(B),empty());const d=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}));assert(d.scroll<=d.width+1);}
-async function openLegacy(guide){const summary=guide.getByText('仅接收支出：旧版模板与配置',{exact:true});if(await summary.count()&&!await summary.evaluate(e=>e.parentElement.open))await summary.click();}
+async function openLegacy(guide){await guide.waitFor();const summary=guide.getByText('仅接收支出：旧版模板与配置',{exact:true});if(await summary.count()&&!await summary.evaluate(e=>e.parentElement.open))await summary.click();}
 async function publishedSmsWorkflow(browser,app){
  const service=backend(OFFICIAL,app.origin),{context,page,errors}=await fixture(browser,app,service,320,{publishedSms:true});
  try{
@@ -98,17 +98,19 @@ async function publishedSmsWorkflow(browser,app){
   await advanced.locator('summary').first().click();
   await page.getByRole('button',{name:'同意转发并启用',exact:true}).click();
   const modal=page.getByRole('dialog',{name:'接入令牌，仅显示这一次'});
-  const install=modal.getByRole('link',{name:'打开收支模板安装页',exact:true});
-  assert.equal(await install.getAttribute('href'),smsProfile.url);
+  await modal.waitFor();
+  assert.equal(await modal.getByRole('link').count(),0);
   await modal.getByRole('button',{name:'复制令牌',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.__fixtureCopied),service.secrets[0]);
+  await modal.getByRole('button',{name:'我已保存',exact:true}).click();
+  const install=guide.getByRole('link',{name:'安装收支快捷指令',exact:true});
+  assert.equal(await install.getAttribute('href'),smsProfile.url);
   const popupPromise=context.waitForEvent('page');
   await install.click();
   const popup=await popupPromise;
   await popup.waitForLoadState();
   assert.equal(popup.url(),smsProfile.url);
   await popup.close();
-  await modal.getByRole('button',{name:'我已保存',exact:true}).click();
   assert.equal(await guide.getByRole('link',{name:'安装收支快捷指令',exact:true}).getAttribute('href'),smsProfile.url);
   assert.equal(await guide.getByRole('link',{name:'安装收支快捷指令',exact:true}).count(),1);
   await page.getByRole('button',{name:'刷新收件箱',exact:true}).click();
@@ -132,34 +134,35 @@ async function iphoneCategoryInstallWorkflow(browser,app){
   assert.equal(artifact.status(),200);
   assert.match(await artifact.text(),/moneytrail_sms_beta_prepare_v2/);
   await setup.getByRole('button',{name:'复制签名命令',exact:true}).click();
+  assert.match(await page.evaluate(()=>window.__fixtureCopied),/plutil -convert binary1/);
   assert.match(await page.evaluate(()=>window.__fixtureCopied),/shortcuts sign --mode anyone .*MoneyTrail-SMS-Category-Beta\.shortcut/);
   await page.getByRole('button',{name:'同意转发并启用',exact:true}).click();
   const modal=page.getByRole('dialog',{name:'接入令牌，仅显示这一次'});
-  assert.equal(await modal.getByRole('link',{name:'下载未签名快捷指令',exact:true}).getAttribute('href'),SMS_CATEGORY_SOURCE);
-  assert.equal(await modal.locator('a[href*="icloud.com/shortcuts/"]').count(),0);
+  await modal.waitFor();
+  assert.equal(await modal.getByRole('link').count(),0);
   await modal.getByRole('button',{name:'我已保存',exact:true}).click();
   await setup.waitFor();
   assert.equal(service.configs.get(A).mode,'review');
   assert.equal(service.secrets.length,1);
   await safe(page,service,errors);
-  passed('320px iPhone category setup and first-enable token dialog offer the unsigned beta and Mac signing command');
+  passed('320px iPhone category setup offers the unsigned beta and binary signing command outside the one-time token dialog');
  }finally{await context.close();}
 }
 async function officialWorkflow(browser,app,width){const service=backend(OFFICIAL,app.origin),{context,page,errors}=await fixture(browser,app,service,width);try{
  await login(page);const guide=page.getByRole('region',{name:'iPhone 快捷指令安装'});await guide.waitFor();await openLegacy(guide);
  assert.equal(await guide.locator(`a[href="${INSTALL}"]`).count(),0);assert.equal(service.secrets.length,0);await guide.getByRole('button',{name:'刷新接收状态',exact:true}).click();assert.equal(service.secrets.length,0);
  await page.getByRole('button',{name:'同意转发并启用',exact:true}).click();const modal=page.getByRole('dialog',{name:'接入令牌，仅显示这一次'});await modal.waitFor();
- const link=modal.getByRole('link',{name:'打开支出模板安装页',exact:true});assert.equal(await link.getAttribute('href'),INSTALL);
+ assert.equal(await modal.getByRole('link').count(),0);
  await modal.getByRole('button',{name:'复制令牌',exact:true}).click();assert.equal(await page.evaluate(()=>window.__fixtureCopied),service.secrets[0]);
- const popupPromise=context.waitForEvent('page');await link.click();const popup=await popupPromise;await popup.waitForLoadState();assert.equal(popup.url(),INSTALL);assert.equal(service.external.length,1);await popup.close();
  await modal.getByRole('button',{name:'我已保存',exact:true}).click();await openLegacy(guide);
  const install=guide.getByRole('link',{name:'安装支出快捷指令',exact:true});assert.equal(await install.getAttribute('href'),INSTALL);assert.equal(await install.getAttribute('target'),'_blank');assert.match(await install.getAttribute('rel'),/noreferrer/);
+ const popupPromise=context.waitForEvent('page');await install.click();const popup=await popupPromise;await popup.waitForLoadState();assert.equal(popup.url(),INSTALL);assert.equal(service.external.length,1);await popup.close();
  if(width===393){const bank=guide.getByLabel('银行',{exact:true});const rotations=service.secrets.length;for(const item of THREE_BANKS){await bank.selectOption(item.code);await openLegacy(guide);assert.equal(await guide.locator(`a[href="${INSTALL}"]`).count(),0);assert.equal(await guide.getByRole('link',{name:'安装支出快捷指令',exact:true}).getAttribute('href'),THREE_BANK_INSTALL);assert.match(await guide.innerText(),/待确认/);assert((await guide.innerText()).includes(`信息包含「${item.name}」`));assert.equal(service.secrets.length,rotations);}await guide.getByRole('button',{name:'刷新接收状态',exact:true}).click();await guide.waitFor();assert.equal(await bank.inputValue(),'ccb');assert.equal(await guide.locator(`a[href="${INSTALL}"]`).count(),0);await page.screenshot({path:path.join(OUT,'install-ccb-393.png'),fullPage:true});await bank.selectOption('icbc');await openLegacy(guide);await install.waitFor();assert.equal(await install.getAttribute('href'),INSTALL);assert.equal(await guide.locator(`a[href="${THREE_BANK_INSTALL}"]`).count(),0);assert.equal(service.secrets.length,rotations);}
  assert(!(await guide.innerText()).includes('自动化已完成'));service.configs.get(A).last_received_at='2026-10-31T08:30:00Z';
  await guide.getByRole('button',{name:'刷新接收状态',exact:true}).click();await guide.getByText(/16:30/).waitFor();assert.equal(service.secrets.length,1);
  assert(!service.requests.some(r=>r.path.includes('receive_sms')||r.path.includes('save_moneytrail')));
  await safe(page,service,errors);await page.screenshot({path:path.join(OUT,`install-${width}.png`),fullPage:true});
- if(width===393){await guide.getByLabel('银行',{exact:true}).selectOption('boc');await page.getByRole('button',{name:'返回账本',exact:true}).click();await page.getByRole('button',{name:'我的账户',exact:true}).click();await page.getByRole('button',{name:'退出登录并清除本机副本',exact:true}).click();await page.getByRole('button',{name:'登录我的账本',exact:true}).waitFor();await page.goto(app.base+'?view=sms',{waitUntil:'networkidle'});await login(page,'member@example.test');await guide.waitFor();assert.equal(await guide.getByLabel('银行',{exact:true}).inputValue(),'icbc');assert.equal(await guide.locator(`a[href="${INSTALL}"]`).count(),0);assert(!(await guide.innerText()).includes('16:30'));assert.equal(service.secrets.length,1);await safe(page,service,errors);}
+ if(width===393){await guide.getByLabel('银行',{exact:true}).selectOption('boc');await page.getByRole('button',{name:'返回账本',exact:true}).click();await page.getByRole('button',{name:'我的账户',exact:true}).click();await page.getByRole('button',{name:'退出登录并清除本机副本',exact:true}).click();await page.getByRole('button',{name:'登录我的账本',exact:true}).waitFor();await page.goto(app.base+'?view=sms-setup',{waitUntil:'networkidle'});await login(page,'member@example.test');await guide.waitFor();assert.equal(await guide.getByLabel('银行',{exact:true}).inputValue(),'icbc');assert.equal(await guide.locator(`a[href="${INSTALL}"]`).count(),0);assert(!(await guide.innerText()).includes('16:30'));assert.equal(service.secrets.length,1);await safe(page,service,errors);}
  passed(`${width}px official template: consent gate, one-time copy, fixed secret-free link, read-only receipt refresh and layout${width===393?', account isolation':''}`);
  }finally{await context.close();}}
 async function newBankEnableWorkflow(browser,app){
@@ -171,8 +174,7 @@ async function newBankEnableWorkflow(browser,app){
   await page.getByRole('button',{name:'同意转发并启用',exact:true}).click();
   const modal=page.getByRole('dialog',{name:'接入令牌，仅显示这一次'});
   await modal.waitFor();
-  assert.equal(await modal.locator(`a[href="${INSTALL}"]`).count(),0,'new-bank enable must not offer the ICBC-only installer');
-  assert.equal(await modal.getByRole('link',{name:'打开支出模板安装页',exact:true}).getAttribute('href'),THREE_BANK_INSTALL);
+  assert.equal(await modal.getByRole('link').count(),0);
   await safe(page,service,errors);
   await page.screenshot({path:path.join(OUT,'install-three-bank-token-320.png'),fullPage:true});
   await modal.getByRole('button',{name:'复制令牌',exact:true}).click();
@@ -184,7 +186,7 @@ async function newBankEnableWorkflow(browser,app){
   await guide.getByText('制作与分享模板（仅需一次）',{exact:true}).click();
   await safe(page,service,errors);
   await page.screenshot({path:path.join(OUT,'install-three-bank-320.png'),fullPage:true});
-  passed('320px new-bank enable preserves bank selection, offers the matching installer in the token dialog and fits the expanded maintenance guide');
+  passed('320px new-bank enable preserves bank selection, resumes the matching installer in setup and fits the expanded maintenance guide');
  }finally{await context.close();}
 }
 async function newBankTemplateWorkflow(browser,app,bank,cardKind){const service=backend(OFFICIAL,app.origin),{context,page,errors}=await fixture(browser,app,service,393);try{
@@ -198,16 +200,14 @@ async function newBankTemplateWorkflow(browser,app,bank,cardKind){const service=
  assert.equal(await guide.locator('a[href*="icloud.com/shortcuts/"]').count(),0,'a generic installer requires personal access to be enabled');
  assert.equal(await guide.getByRole('button',{name:'安装支出快捷指令',exact:true}).isDisabled(),true);
  await page.getByRole('button',{name:'同意转发并启用',exact:true}).click();const modal=page.getByRole('dialog',{name:'接入令牌，仅显示这一次'});await modal.waitFor();
- assert.equal(await modal.locator(`a[href="${INSTALL}"]`).count(),0,'new-bank token dialog must not offer the ICBC donor installer');
- const tokenLink=modal.getByRole('link',{name:'打开支出模板安装页',exact:true});
- assert.equal(await tokenLink.getAttribute('href'),THREE_BANK_INSTALL);
- const popupPromise=context.waitForEvent('page');await tokenLink.click();const popup=await popupPromise;await popup.waitForLoadState();assert.equal(popup.url(),THREE_BANK_INSTALL);await popup.close();
+ assert.equal(await modal.getByRole('link').count(),0);
  await modal.getByRole('button',{name:'我已保存',exact:true}).click();await openLegacy(guide);await guide.waitFor();assert.equal(await guide.getByLabel('银行',{exact:true}).inputValue(),bank.code);
  await guide.getByRole('heading',{name:'农中建通用模板',exact:true}).waitFor();
  assert(!(await guide.getByText('仅接收支出：旧版模板与配置',{exact:true}).locator('..').innerText()).includes('共享安装链接尚未发布'));
  const installer=guide.getByRole('link',{name:'安装支出快捷指令',exact:true});
  assert.equal(await installer.getAttribute('href'),THREE_BANK_INSTALL);
  assert.equal(await installer.getAttribute('target'),'_blank');assert.match(await installer.getAttribute('rel'),/noreferrer/);
+ const popupPromise=context.waitForEvent('page');await installer.click();const popup=await popupPromise;await popup.waitForLoadState();assert.equal(popup.url(),THREE_BANK_INSTALL);await popup.close();
  const maker=guide.getByText('制作与分享模板（仅需一次）',{exact:true}).locator('..');assert.equal(await maker.count(),1);
  const source=guide.locator(`a[href="${THREE_BANK_SOURCE}"]`);assert.equal(await source.count(),1);assert.equal(await source.isVisible(),false,'unsigned source belongs behind the maker details');
  await maker.locator('summary').click();await source.waitFor();assert.equal(await maker.getByRole('link',{name:'下载模板源文件',exact:true}).count(),1);assert.notEqual(await source.getAttribute('download'),null,'source must be a download, not a direct Apple installer');
@@ -227,7 +227,7 @@ async function cmbTemplateWorkflow(browser,app){const service=backend(OFFICIAL,a
  assert.equal(await guide.getByRole('button',{name:'安装支出快捷指令',exact:true}).isDisabled(),true);
  assert.equal(await guide.locator('a[href*="icloud.com/shortcuts/"]').count(),0);
  await page.getByRole('button',{name:'同意转发并启用',exact:true}).click();const modal=page.getByRole('dialog',{name:'接入令牌，仅显示这一次'});await modal.waitFor();
- assert.equal(await modal.getByRole('link',{name:'打开支出模板安装页',exact:true}).count(),0,'CMB must never receive the older three-bank or ICBC installer');
+ assert.equal(await modal.getByRole('link').count(),0);
  await modal.getByRole('button',{name:'复制令牌',exact:true}).click();assert.equal(await page.evaluate(()=>window.__fixtureCopied),service.secrets[0]);
  await modal.getByRole('button',{name:'我已保存',exact:true}).click();await openLegacy(guide);assert.equal(await guide.getByLabel('银行',{exact:true}).inputValue(),'cmb');
  const source=guide.locator(`a[href="${GENERAL_BANK_SOURCE}"]`);await source.waitFor();assert.notEqual(await source.getAttribute('download'),null);

@@ -264,10 +264,11 @@ async function ledgerWorkflow(browser) {
     await cacheWait(page, A, (value) => value && value.dirty && value.data.transactions.some((item) => item.merchant === "本机待核对消费"));
     await context.setOffline(false);
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
-    await page.locator(".sync-state.conflict").first().waitFor();
-    await page.getByRole("alert").filter({ hasText: "首页金额尚未更新到云端最新账本" }).waitFor();
+    const syncAlert = page.getByRole("alert").filter({ hasText: "首页金额尚未更新到云端最新账本" });
+    await syncAlert.getByRole("button", { name: "核对同步", exact: true }).click();
     assert.equal(backend.ledgers.get(A).data.transactions.some((item) => item.merchant === "本机待核对消费"), false);
-    dialog = await accountDialog(page);
+    dialog = page.getByRole("dialog", { name: "我的账户", exact: true });
+    await dialog.locator(".sync-state.conflict").waitFor();
     await dialog.getByRole("heading", { name: "两个设备的账目需要核对", exact: true }).waitFor();
     const localBackupPromise = page.waitForEvent("download");
     page.once("dialog", (confirmation) => confirmation.accept());
@@ -371,8 +372,10 @@ async function localBackupWorkflow(browser, mobile) {
     await nav.getByRole("button", { name: "设置", exact: true }).click();
     const location = page.locator(".data-location"); await location.waitFor();
     assert.match(await location.innerText(), /仅在本机/);
-    assert.match(await location.innerText(), /此模式新建或导入的账目不上传/);
-    assert.match(await location.innerText(), /不会停用手机上已配置的短信自动化/);
+    assert.equal(await location.locator("details[open]").count(), 0, "privacy details should start collapsed");
+    await location.locator("summary").filter({ hasText: "存储与隐私" }).click();
+    assert.match(await location.innerText(), /账目仅存于当前设备和浏览器/);
+    assert.match(await location.innerText(), /若要停止已配置的短信上传/);
     assert(!await location.innerText().then(text => text.includes("test-project.supabase.co")));
     const before = await page.evaluate(() => localStorage.getItem("moneytrail:local-backup:v1"));
     const csvPromise = page.waitForEvent("download"); await location.getByRole("button", { name: "导出全部 CSV", exact: true }).click(); await csvPromise;
@@ -385,7 +388,7 @@ async function localBackupWorkflow(browser, mobile) {
     await noOverflow(page, `${mobile ? "393px" : "desktop"} data location and local backup`);
     assert.equal(backend.requests.length, 0);
     await page.screenshot({ path: path.join(ARTIFACTS, `local-data-${mobile ? "393" : "1440"}.png`), fullPage: true, animations: "disabled" });
-    await page.getByRole("button", { name: "连接账户", exact: true }).click();
+    await page.locator(".settings-grid").getByRole("button", { name: "连接账户", exact: true }).click();
     await page.getByRole("button", { name: "登录我的账本", exact: true }).waitFor();
     assert.equal(backend.accepted.length, 0);
     await login(page); await cacheWait(page, A, value => value && !value.dirty);
@@ -394,8 +397,9 @@ async function localBackupWorkflow(browser, mobile) {
     await nav.getByRole("button", { name: "设置", exact: true }).click();
     await location.waitFor();
     assert.match(await location.innerText(), /账号模式/);
+    await location.locator("summary").filter({ hasText: "存储与隐私" }).click();
     assert.match(await location.innerText(), /test-project\.supabase\.co/);
-    assert.match(await location.innerText(), /短信正文发送到服务器解析/);
+    assert.match(await location.innerText(), /短信自动记账会发送筛选后的短信正文/);
     assert.equal(await page.getByRole("status", { name: "本机备份提醒", exact: true }).count(), 0);
     assert.deepEqual(errors, []);
     passed(`${mobile ? "393px" : "desktop"} local reminder, full backup and explicit account connection keep books isolated and explain data destinations`);

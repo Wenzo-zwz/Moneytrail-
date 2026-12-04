@@ -4,7 +4,7 @@
 .screenshot-capture-heading { display: flex; align-items: flex-start; gap: 11px; margin-bottom: 20px; }
 .screenshot-capture-heading > svg { flex: 0 0 auto; margin-top: 3px; color: #c5b69f; stroke-width: 1.5; }
 .screenshot-capture-heading h3 { margin: 0 0 5px; color: #dfd8ce; font-size: 16px; font-weight: 500; }
-.screenshot-capture-heading p, .screenshot-capture .help-text { margin: 0; color: #adaba8; font-size: 12px; line-height: 1.9; }
+.screenshot-capture .help-text { margin: 0; color: #adaba8; font-size: 12px; line-height: 1.9; }
 .screenshot-capture .form-field { margin-top: 20px; }
 .screenshot-capture textarea { width: 100%; min-width: 0; resize: vertical; }
 .screenshot-capture .form-field .help-text { margin-top: 9px; }
@@ -39,7 +39,7 @@
 .screenshot-candidate { min-width: 0; padding: 18px; border: 1px solid #454039; border-radius: 12px; background: #191819; }
 .screenshot-candidate-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 9px 16px; }
 .screenshot-candidate-heading h4 { flex: 1 1 160px; min-width: 0; margin: 0; color: #ddd6cc; font-size: 16px; font-weight: 500; line-height: 1.7; overflow-wrap: anywhere; }
-.screenshot-candidate-heading h4.screenshot-missing, .screenshot-candidate > p.screenshot-missing-fields { color: #d9b68b; }
+.screenshot-candidate-heading h4.screenshot-missing { color: #d9b68b; }
 .screenshot-candidate-heading > strong { color: #e7dac5; font-size: 22px; font-weight: 500; white-space: nowrap; }
 .screenshot-candidate dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 15px 0; font-size: 12px; line-height: 1.8; }
 .screenshot-candidate dl > div { min-width: 0; }
@@ -49,9 +49,8 @@
 .screenshot-source-field { display: grid; gap: 7px; margin: 0 0 14px; }
 .screenshot-source-field label { color: #aaa299; font-size: 12px; line-height: 1.8; }
 .screenshot-source-field select { width: 100%; min-width: 0; min-height: 44px; }
-.screenshot-source-field > p { margin: 0; color: #d1b48f; font-size: 12px; line-height: 1.8; }
-.screenshot-candidate > p, .screenshot-empty { margin: 0 0 14px; color: #a6a099; font-size: 12px; line-height: 1.9; }
-.screenshot-candidate > .button { min-width: 140px; }
+.screenshot-empty { margin: 0 0 14px; color: #a6a099; font-size: 12px; line-height: 1.9; }
+.screenshot-candidate > .screenshot-saved { margin: 5px 0 0; color: #d5c8ad; font-size: 13px; }
 .screenshot-settings .setting-heading { margin-bottom: 12px; }
 .screenshot-settings { min-width: 0; }
 .screenshot-settings p { color: #adacab; font-size: 12px; line-height: 1.95; }
@@ -81,6 +80,5 @@
   .screenshot-candidate { padding: 16px; }
   .screenshot-candidate-heading h4 { flex-basis: 130px; }
   .screenshot-candidate dl { grid-template-columns: 1fr; gap: 10px; }
-  .screenshot-candidate > .button { width: 100%; }
   .screenshot-url-field { padding: 13px; }
 }

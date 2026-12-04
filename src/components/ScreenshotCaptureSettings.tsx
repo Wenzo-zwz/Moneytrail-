@@ -58,10 +58,8 @@ export default function ScreenshotCaptureSettings({ onOpenCapture }: Props) {
       <ol className="screenshot-first-record">
         <li>打开一笔已有的支付宝或微信付款详情，保持金额、商户和付款时间可见。</li>
         <li>手机解锁，轻点背面两下，等待打开 MoneyTrail。</li>
-        <li>查看上方候选账目，选择支付来源，补齐缺失的商户、时间或分类。</li>
-        <li>点“核对并记账”，检查后点“确认保存”，再到账目页查看记录。</li>
+        <li>核对候选账目的金额、商户和时间。信息齐全时点「确认保存」，有缺项时先补齐。</li>
       </ol>
-      <p className="screenshot-result-tip">上方候选卡显示金额，表示提取成功。下方整段原文只是核对依据，会保留原样；确认保存后才会入账。</p>
       <button type="button" className="button secondary" onClick={onOpenCapture}>打开截图识别<ArrowRight size={17} /></button>
       <details className="screenshot-setup-guide">
         <summary>遇到问题时</summary>

@@ -12,10 +12,10 @@ import {
   ArrowDownLeft,
   ArrowDownToLine,
   ArrowRight,
-  ArrowUpRight,
   ArrowUpToLine,
   BarChart3,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -26,14 +26,12 @@ import {
   LayoutDashboard,
   Layers3,
   List,
-  MessageSquare,
   Pencil,
   Plus,
   Search,
   Settings,
   ShieldCheck,
   ShoppingBag,
-  Smartphone,
   Trash2,
   Upload,
   Wallet,
@@ -65,6 +63,7 @@ import type { LedgerSaveOptions, LedgerStore } from "./lib/cloudStore";
 import { localLedgerStore } from "./lib/ledgerStore";
 import { categoryText, DetailField, IncomeCategoryField, RefundOriginalField, SmsEvidenceDisclosure, TransactionDateInput } from "./components/TransactionMetadata";
 import { incomeCategoryLabel } from "./lib/incomeCategories";
+import { EXPENSE_DETAILS } from "./lib/expenseCategories";
 import { canOfferMerchantMemory } from "./components/merchantMemory";
 import AppUpdateSettings from "./components/AppUpdateSettings";
 import QuickStartSettings from "./components/QuickStartSettings";
@@ -75,18 +74,18 @@ import type { PaymentScreenshotCandidate } from "./lib/paymentScreenshot";
 import { classifyMerchant, merchantKey, type MerchantRule, type MerchantRuleIntent } from "./lib/merchantClassification";
 import { clearLocalBackupMetadata, dismissLocalBackupReminder, localBackupReminderDue, observeLocalLedger, readLocalBackupMetadata, recordLocalBackupExport } from "./lib/backupMetadata";
 
-import { AnnualBudgetEditor, MonthlyReview, MonthlyReviewSummary, NextMonthBudgetEditor } from "./components/MonthlyReview";
+import { AnnualBudgetEditor, MonthlyReview, NextMonthBudgetEditor } from "./components/MonthlyReview";
 import type { AnnualBudget } from "./lib/reviewBudget";
 
 const EMPTY_ANNUAL_BUDGETS: AnnualBudget[] = [];
 
 type Page = "overview" | "transactions" | "review" | "capture" | "settings";
 const PAGE_TITLES: Record<Page, string> = {
-  overview: "每一笔，都有迹可循。",
-  transactions: "交易明细",
-  review: "月度复盘",
+  overview: "总览",
+  transactions: "账目",
+  review: "复盘",
   capture: "导入与补录",
-  settings: "账本设置",
+  settings: "设置",
 };
 type Preview = {
   key: string;
@@ -320,13 +319,22 @@ function TransactionEditor({
     }
     if (onSave(next, canRemember && remember, explicitChoice)) onClose();
   }
+  const categoryField = (
+    <div className="form-field full">
+      <label htmlFor="tx-category">一级分类</label>
+      <select id="tx-category" value={draft.category} onChange={(e) => {
+        setExplicitChoice(true);
+        automaticMerchant.current = null;
+        setDraft({ ...draft, category: e.target.value, subcategory: "未细分" });
+      }}>
+        {CATEGORIES.map(category => <option key={category}>{category}</option>)}
+      </select>
+    </div>
+  );
   return (
     <Modal title={title} onClose={onClose}>
       <form className="transaction-editor" onSubmit={submit}>
         <div className="modal-body">
-          <p className="help-text">
-            所有金额以人民币记录。退款计入实际到账月份，转账、充值和还款不计入消费。
-          </p>
           <div className="form-grid">
             <div className="form-field">
               <label htmlFor="tx-kind">类型</label>
@@ -377,38 +385,6 @@ function TransactionEditor({
               <label htmlFor="tx-date">发生时间</label>
               <TransactionDateInput id="tx-date" value={draft.date} onChange={date => setDraft({ ...draft, date })} />
             </div>
-            {draft.kind === "income" ? <IncomeCategoryField full value={draft.subcategory} onChange={subcategory => {
-              automaticMerchant.current = null;
-              setDraft({ ...draft, category: "其他", subcategory });
-            }} /> : <div className="form-field full transaction-editor-categories">
-              <div className="form-field">
-                <label htmlFor="tx-category">一级分类</label>
-                <select
-                  id="tx-category"
-                  value={draft.category}
-                  onChange={(e) => {
-                    setExplicitChoice(true);
-                    automaticMerchant.current = null;
-                    setDraft({ ...draft, category: e.target.value, subcategory: "未细分" });
-                  }}
-                >
-                  {CATEGORIES.map((c) => (
-                    <option key={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
-              <DetailField
-                key={draft.linkedTransactionId ?? ""}
-                category={draft.category}
-                value={draft.subcategory}
-                onChange={subcategory => {
-                  setExplicitChoice(true);
-                  automaticMerchant.current = null;
-                  setDraft({ ...draft, subcategory });
-                }}
-              />
-            </div>}
-            {draft.kind !== "income" && draft.platform && <div className="form-field"><label>消费平台</label><p className="help-text">{draft.platform}</p></div>}
             {draft.kind === "refund" && (
               <RefundOriginalField full value={draft.linkedTransactionId}
                 other={transactions.filter(t => t.kind === "expense").sort((a, b) => b.date.localeCompare(a.date))}
@@ -424,21 +400,39 @@ function TransactionEditor({
                 }}
               />
             )}
-            <div className="form-field full">
-              <label htmlFor="tx-note">备注（可选）</label>
-              <textarea
-                id="tx-note"
-                rows={2}
-                maxLength={1000}
-                value={draft.note}
-                placeholder="给这笔消费留个记号"
-                onChange={(e) => setDraft({ ...draft, note: e.target.value })}
-              />
-            </div>
+            {draft.kind === "income" ? <IncomeCategoryField full value={draft.subcategory} onChange={subcategory => {
+              automaticMerchant.current = null;
+              setDraft({ ...draft, category: "其他", subcategory });
+            }} /> : draft.kind !== "transfer" && categoryField}
+            {draft.kind === "refund" && <p className="form-field full help-text">退款计入实际到账月份。</p>}
+            {draft.kind === "transfer" && <p className="form-field full help-text">转账、充值和还款不计入消费。</p>}
           </div>
+          <details className="transaction-editor-details">
+            <summary>更多信息</summary>
+            <div className="form-grid">
+              {draft.kind === "transfer" && categoryField}
+              {draft.kind !== "income" && EXPENSE_DETAILS[draft.category] && (
+                <div className="form-field full"><DetailField
+                  key={draft.linkedTransactionId ?? ""}
+                  category={draft.category}
+                  value={draft.subcategory}
+                  onChange={subcategory => {
+                    setExplicitChoice(true);
+                    automaticMerchant.current = null;
+                    setDraft({ ...draft, subcategory });
+                  }}
+                /></div>
+              )}
+              <div className="form-field full">
+                <label htmlFor="tx-note">备注（可选）</label>
+                <textarea id="tx-note" rows={2} maxLength={1000} value={draft.note}
+                  onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
+              </div>
+              {draft.kind !== "income" && draft.platform && <p className="form-field full help-text">消费平台 {draft.platform}</p>}
+            </div>
+            {draft.smsEvidence && <SmsEvidenceDisclosure evidence={draft.smsEvidence} />}
+          </details>
           {canRemember && <label className="sms-remember"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />以后这家都这样分类</label>}
-          {canRemember && <p className="help-text">保存后，同一具体商户会沿用「{categoryText(draft)}」。不同分店分别确认。</p>}
-          {draft.smsEvidence ? <SmsEvidenceDisclosure evidence={draft.smsEvidence} /> : draft.source === "sms" && <p className="help-text">此笔没有留存短信凭据。历史短信原文可能已清除，可用商户描述或支付账单补充用途。</p>}
           {saveError && (
             <p className="notice warning" role="alert">
               {saveError}
@@ -450,7 +444,7 @@ function TransactionEditor({
             </p>
           )}
         </div>
-        <div className="modal-footer">
+        <div className="modal-footer transaction-editor-footer">
           <button type="button" className="button secondary" onClick={onClose}>
             取消
           </button>
@@ -479,42 +473,36 @@ function TransactionRow({
       : t.kind === "transfer"
         ? CreditCard
         : categoryIcon(t.category);
+  const category = t.kind === "income" ? incomeCategoryLabel(t.subcategory) : t.kind === "transfer" ? "转账"
+    : [t.category, t.subcategory !== "未细分" && t.subcategory].filter(Boolean).join(" · ");
+  const kind = t.kind === "refund" ? KIND_NAMES.refund : undefined;
   return (
-    <div className="transaction-row">
-      <div className="transaction-icon">
-        <Icon size={19} />
-      </div>
-      <div className="transaction-main">
-        <div className="transaction-title">{t.merchant}</div>
-        <div className="transaction-meta">
-          {t.date.replace("T", " ").slice(5)} · {categoryText(t)} ·{" "}
-          {SOURCE_NAMES[t.source]}
-          {t.kind !== "expense" ? ` · ${KIND_NAMES[t.kind]}` : ""}
+    <details className="transaction-entry">
+      <summary className="transaction-row">
+        <span className="transaction-icon" aria-hidden="true"><Icon size={19} /></span>
+        <span className="transaction-main">
+          <span className="transaction-title">{t.merchant}</span>
+          <span className="transaction-meta">{[t.date.replace("T", " ").slice(5), kind, category].filter(Boolean).join(" · ")}</span>
+        </span>
+        <span className={`transaction-amount ${t.kind === "refund" || t.kind === "income" ? "text-success" : t.kind === "transfer" ? "text-muted" : ""}`}>
+          {amountText(t)}
+        </span>
+        <ChevronDown className="transaction-chevron" size={16} aria-hidden="true" />
+      </summary>
+      <div className="transaction-details">
+        <dl>
+          <div><dt>来源</dt><dd>{SOURCE_NAMES[t.source]}</dd></div>
+          {t.kind !== "income" && <div><dt>分类</dt><dd>{t.category} · {t.subcategory || "未细分"}</dd></div>}
+          {t.platform && <div><dt>平台</dt><dd>{t.platform}</dd></div>}
+          {t.note && <div><dt>备注</dt><dd>{t.note}</dd></div>}
+        </dl>
+        {t.smsEvidence ? <SmsEvidenceDisclosure evidence={t.smsEvidence} /> : t.source === "sms" && <p className="help-text">此笔没有留存短信凭据。</p>}
+        <div className="transaction-actions">
+          <button className="button secondary small" type="button" aria-label={`编辑${t.merchant}`} onClick={onEdit}><Pencil size={16} aria-hidden="true" />编辑</button>
+          <button className="button ghost small" type="button" aria-label={`删除${t.merchant}`} onClick={onDelete}><Trash2 size={16} aria-hidden="true" />删除</button>
         </div>
-        {t.note && <div className="transaction-meta">{t.note}</div>}
       </div>
-      <div
-        className={`transaction-amount ${t.kind === "refund" || t.kind === "income" ? "text-success" : t.kind === "transfer" ? "text-muted" : ""}`}
-      >
-        {amountText(t)}
-      </div>
-      <div className="transaction-actions">
-        <button
-          className="button icon ghost"
-          aria-label={`编辑${t.merchant}`}
-          onClick={onEdit}
-        >
-          <Pencil size={16} />
-        </button>
-        <button
-          className="button icon ghost"
-          aria-label={`删除${t.merchant}`}
-          onClick={onDelete}
-        >
-          <Trash2 size={16} />
-        </button>
-      </div>
-    </div>
+    </details>
   );
 }
 
@@ -578,10 +566,12 @@ export default function App({
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("全部");
   const [kindFilter, setKindFilter] = useState("全部");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [editor, setEditor] = useState<{
     draft: DraftTransaction;
     id?: string;
     previewKey?: string;
+    onSaved?: (draft: DraftTransaction) => void;
   } | null>(null);
   const [budgetOpen, setBudgetOpen] = useState(false);
   const [reviewEditor, setReviewEditor] = useState<{ annualYear: number } | { baseMonth: string } | null>(null);
@@ -590,6 +580,7 @@ export default function App({
   const [screenshotSetupOpen, setScreenshotSetupOpen] = useState(false);
   const [budgetInput, setBudgetInput] = useState("");
   const [captureMode, setCaptureMode] = useState<"sms" | "csv" | "screenshot">("sms");
+  const [capturePreviewMode, setCapturePreviewMode] = useState<"sms" | "csv" | null>(null);
   const incomingScreenshot = useSyncExternalStore(subscribeScreenshotIntake, getScreenshotIntake, () => null);
   const [smsText, setSmsText] = useState("");
   const [previews, setPreviews] = useState<Preview[]>([]);
@@ -617,6 +608,7 @@ export default function App({
     () => summarize(data.transactions, month, data.budgetCents),
     [data, month],
   );
+  const budgetUsage = data.budgetCents > 0 ? Math.min(100, Math.max(0, stats.netCents / data.budgetCents * 100)) : 0;
   const classifiedCategories = stats.categories.filter(item => item.category !== "待分类");
   const unclassifiedNetCents = stats.categories.find(item => item.category === "待分类")?.amountCents ?? 0;
   const categoryScale = Math.max(1, ...classifiedCategories.map(item => Math.abs(item.amountCents)));
@@ -626,10 +618,6 @@ export default function App({
         .filter((t) => t.date.startsWith(month))
         .sort((a, b) => b.date.localeCompare(a.date)),
     [data.transactions, month],
-  );
-  const reviewStats = useMemo(
-    () => summarize(monthTransactions.filter(transaction => transaction.date.slice(0, 10) <= today), month, 0),
-    [monthTransactions, month, today],
   );
   const filtered = monthTransactions.filter(
     (t) =>
@@ -731,15 +719,26 @@ export default function App({
     setBudgetInput(data.budgetCents ? (data.budgetCents / 100).toFixed(2) : "");
     setBudgetOpen(true);
   }
-  function reviewScreenshot(candidate: PaymentScreenshotCandidate) {
-    setNotice("");
-    setEditor({ draft: {
+  function screenshotDraft(candidate: PaymentScreenshotCandidate): DraftTransaction {
+    return {
       kind: candidate.kind, source: candidate.source, amountCents: candidate.amountCents,
-      merchant: candidate.merchant, date: candidate.date ?? "", category: candidate.category,
+      merchant: candidate.merchant.trim(), date: candidate.date ?? "", category: candidate.category,
       ...(candidate.subcategory ? { subcategory: candidate.subcategory } : {}),
       ...(candidate.platform ? { platform: candidate.platform } : {}),
       note: "截图识别",
-    } });
+    };
+  }
+  function reviewScreenshot(candidate: PaymentScreenshotCandidate, onSaved: (draft: DraftTransaction) => void) {
+    setNotice("");
+    setEditor({ draft: screenshotDraft(candidate), onSaved });
+  }
+  function saveScreenshot(candidate: PaymentScreenshotCandidate) {
+    const draft = normalizeTransactionCategory(screenshotDraft(candidate));
+    if (!validateTransaction({ ...draft, id: "validation" })) {
+      setNotice("请检查金额、交易时间和商户后再保存。");
+      return false;
+    }
+    return saveNewTransaction(draft, false);
   }
   function saveEditor(draft: DraftTransaction, remember: boolean, explicitChoice: boolean) {
     if (editor?.previewKey) {
@@ -802,6 +801,11 @@ export default function App({
       });
       return persist({ ...data, transactions }, "这笔账已更新", explicitChoice ? { forgetMerchantRulesFor: [editedId], merchantRules: remember ? [memoryIntent(draft, editedId)] : [] } : undefined);
     }
+    const saved = saveNewTransaction(draft, remember);
+    if (saved) editor?.onSaved?.(draft);
+    return saved;
+  }
+  function saveNewTransaction(draft: DraftTransaction, remember: boolean) {
     const duplicates = findDuplicates(draft, data.transactions);
     if (
       duplicates.length &&
@@ -882,6 +886,7 @@ export default function App({
   }
   function parseMessage() {
     if (merchantRulesLoading) return;
+    setCapturePreviewMode("sms");
     const result = parseSms(smsText, new Date(), merchantRules);
     if (!result.draft) {
       setPreviews([]);
@@ -938,6 +943,7 @@ export default function App({
       setImportMessages([messageOf(error)]);
       setPreviews([]);
     } finally {
+      setCapturePreviewMode("csv");
       setImporting(false);
       if (csvRef.current) csvRef.current.value = "";
     }
@@ -1078,6 +1084,7 @@ export default function App({
     setQuery("");
     setCategory("待分类");
     setKindFilter("spending");
+    setFiltersOpen(true);
     navigate("transactions");
   }
   const row = (t: Transaction) => (
@@ -1089,6 +1096,7 @@ export default function App({
     />
   );
   const selectedCount = previews.filter((p) => p.selected).length;
+  const filtersActive = category !== "全部" || kindFilter !== "全部";
   const isChecked = data.billCheckedMonths.includes(month);
   const activeNavPage = page === "capture" ? "transactions" : page;
 
@@ -1138,61 +1146,27 @@ export default function App({
             </button>
           ))}
         </nav>
-        <div className="sidebar-foot">
-          <ShieldCheck size={20} />
-          <strong>{cloudMode ? "独立账户 · 独立账本" : "你的账，只属于你"}</strong>
-          <p>
-            {cloudMode ? "账目按当前账户同步。" : "数据保存在当前设备。"}
-            <br />
-            {cloudMode ? "离线修改联网后同步。" : "记得定期导出备份。"}
-          </p>
-          <span>一点点，花得更明白。</span>
-        </div>
       </aside>
       <main className="main-content">
-        <header className="page-header">
-          <div>
-            <div className="eyebrow">MONEYTRAIL / PERSONAL LEDGER</div>
-            <h1 className="page-title">{PAGE_TITLES[page]}</h1>
-          </div>
+        <header className="page-header" data-page={page}>
+          <h1 className="page-title">{PAGE_TITLES[page]}</h1>
+          {(page === "overview" || page === "transactions" || page === "review") && (
+            <div className="month-picker">
+              <button aria-label="上个月" onClick={() => setMonth(shiftMonth(month, -1))}><ChevronLeft size={17} /></button>
+              <label className="sr-only" htmlFor="month">查看月份</label>
+              <input id="month" type="month" value={month} min="2000-01" max="2199-12" onChange={(e) => {
+                if (/^\d{4}-\d{2}$/.test(e.target.value)) setMonth(e.target.value);
+              }} />
+              <button aria-label="下个月" onClick={() => setMonth(shiftMonth(month, 1))}><ChevronRight size={17} /></button>
+            </div>
+          )}
           <div className="header-actions">
-            {onSmsAutomation && <button className="button secondary small" onClick={onSmsAutomation}><MessageSquare size={16} />短信自动记账</button>}
-            {accountControls}
             {page === "capture" && (
               <button className="button secondary small" type="button" onClick={() => navigate("transactions")}>
                 <ChevronLeft size={17} aria-hidden="true" />返回账目
               </button>
             )}
-            {(page === "overview" || page === "transactions" || page === "review") && (
-              <div className="month-picker">
-                <button
-                  aria-label="上个月"
-                  onClick={() => setMonth(shiftMonth(month, -1))}
-                >
-                  <ChevronLeft size={17} />
-                </button>
-                <label className="sr-only" htmlFor="month">
-                  查看月份
-                </label>
-                <input
-                  id="month"
-                  type="month"
-                  value={month}
-                  min="2000-01"
-                  max="2199-12"
-                  onChange={(e) => {
-                    if (/^\d{4}-\d{2}$/.test(e.target.value))
-                      setMonth(e.target.value);
-                  }}
-                />
-                <button
-                  aria-label="下个月"
-                  onClick={() => setMonth(shiftMonth(month, 1))}
-                >
-                  <ChevronRight size={17} />
-                </button>
-              </div>
-            )}
+            {(page !== "settings" || accountPanel) && accountControls}
             <button
               className="button primary"
               disabled={!!recoveryError}
@@ -1250,160 +1224,55 @@ export default function App({
         ) : (
           <>
             {page === "overview" && (
-              <div className="page">
-                {!data.transactions.length && (
-                  <div className="onboarding-banner">
-                    <div>
-                      <span className="section-label">
-                        从今天，开始了解自己的钱
-                      </span>
-                      <p>
-                        粘贴一条消费短信，或记下今天的第一笔。从日常的小事，开始了解自己的消费。
-                      </p>
-                    </div>
-                    <button
-                      className="button secondary"
-                      onClick={() => navigate("capture")}
-                    >
-                      试试短信识别
-                      <ArrowRight size={16} />
-                    </button>
-                  </div>
+              <div className="page dashboard-grid">
+                <section className="hero-card full-width" aria-label="本月账单">
+                  <span className="hero-label">本月净支出</span>
+                  <div className="hero-amount">{formatMoney(stats.netCents)}</div>
+                  {stats.refundCents > 0 && <p className="hero-sub">支出 {formatMoney(stats.expenseCents)} · 退款 {formatMoney(stats.refundCents)}</p>}
+                  <dl className="hero-income"><dt>本月收入</dt><dd>{formatMoney(stats.incomeCents)}</dd></dl>
+                </section>
+                {((onPendingSms && pendingSmsCount > 0) || stats.uncategorizedCount > 0) && (
+                  <section className="overview-queue panel full-width" aria-label="待处理">
+                    {onPendingSms && pendingSmsCount > 0 && <div className="category-pending">
+                      <strong>{pendingSmsCount} 条短信待确认</strong>
+                      <button className="button ghost small" type="button" onClick={onPendingSms}>去确认 <ArrowRight size={15} aria-hidden="true" /></button>
+                    </div>}
+                    {stats.uncategorizedCount > 0 && <div className="category-pending">
+                      <div><strong>{stats.uncategorizedCount} 笔待分类</strong><span>净支出 {formatMoney(unclassifiedNetCents)}</span></div>
+                      <button className="button ghost small" type="button" onClick={reviewUnclassified}>去整理 <ArrowRight size={15} aria-hidden="true" /></button>
+                    </div>}
+                  </section>
                 )}
-                <div className="dashboard-grid">
-                  <section className="hero-card">
-                    <div className="hero-top">
-                      <span className="hero-label">
-                        {displayMonth(month)} · 已记录净支出
-                      </span>
-                      <span className="pill">
-                        <Wallet size={14} />
-                        人民币
-                      </span>
+                <section className="panel overview-recent">
+                  <div className="panel-heading">
+                    <h2 className="panel-title">最近账目</h2>
+                    <button className="button ghost small" type="button" onClick={() => navigate("transactions")}>全部账目 <ArrowRight size={15} aria-hidden="true" /></button>
+                  </div>
+                  {monthTransactions.length ? <div className="transaction-list">{monthTransactions.slice(0, 5).map(row)}</div> : <div className="overview-empty">
+                    <p>本月暂无账目</p>
+                    <button className="button secondary small" onClick={() => navigate("capture")}>导入与补录</button>
+                  </div>}
+                </section>
+                <section className="budget-card" aria-label="本月预算">
+                  <div className="budget-top">
+                    <h2 className="panel-title">本月预算</h2>
+                    <button className="button ghost small" type="button" onClick={startBudget}>{data.budgetCents ? "调整预算" : "设置预算"}</button>
+                  </div>
+                  {data.budgetCents > 0 && <>
+                    <div className="budget-value">{formatMoney(data.budgetCents)}</div>
+                    <div className="progress-track" role="progressbar" aria-label="预算已使用比例" aria-valuemin={0} aria-valuemax={100}
+                      aria-valuenow={Math.round(budgetUsage)}>
+                      <div className={`progress-fill${stats.budgetRemainingCents < 0 ? " over-budget" : ""}`}
+                        style={{ width: `${budgetUsage}%` }} />
                     </div>
-                    <div className="hero-amount">
-                      {formatMoney(stats.netCents)}
-                    </div>
-                    <div className="hero-sub">
-                      支出 {formatMoney(stats.expenseCents)}
-                      <span> · </span>退款 {formatMoney(stats.refundCents)}
-                    </div>
-                    <dl className="hero-income">
-                      <dt>本月收入</dt>
-                      <dd>{formatMoney(stats.incomeCents)}</dd>
-                    </dl>
-                    <div className="hero-footer">
-                      <span>
-                        <span className="status-dot" />
-                        {isChecked
-                          ? "你已标记本月账单核对完成"
-                          : "本月账单待核对，部分消费可能尚未记录"}
-                      </span>
-                      <ArrowUpRight size={22} />
-                    </div>
-                  </section>
-                  <section className="budget-card">
-                    <div className="budget-top">
-                      <span className="stat-label">本月预算</span>
-                      <button
-                        className="button icon ghost"
-                        aria-label="设置月预算"
-                        onClick={startBudget}
-                      >
-                        <Pencil size={16} />
-                      </button>
-                    </div>
-                    <div className="budget-value">
-                      {data.budgetCents
-                        ? formatMoney(data.budgetCents)
-                        : "还没设置"}
-                    </div>
-                    <div
-                      className="progress-track"
-                      role="progressbar"
-                      aria-label="预算已使用比例"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={
-                        data.budgetCents
-                          ? Math.min(
-                              100,
-                              Math.max(
-                                0,
-                                Math.round(
-                                  (stats.netCents / data.budgetCents) * 100,
-                                ),
-                              ),
-                            )
-                          : 0
-                      }
-                    >
-                      <div
-                        className="progress-fill"
-                        style={{
-                          width: data.budgetCents
-                            ? `${Math.min(100, Math.max(0, (stats.netCents / data.budgetCents) * 100))}%`
-                            : "0%",
-                          background:
-                            stats.budgetRemainingCents < 0
-                              ? "#d09a85"
-                              : undefined,
-                        }}
-                      />
-                    </div>
-                    <p className="budget-note">
-                      {data.budgetCents
-                        ? stats.budgetRemainingCents >= 0
-                          ? `还可以花 ${formatMoney(stats.budgetRemainingCents)}`
-                          : `已超出 ${formatMoney(-stats.budgetRemainingCents)}`
-                        : "给日常消费留一点边界感。"}
-                    </p>
-                    <button
-                      className="button ghost small"
-                      onClick={startBudget}
-                    >
-                      {data.budgetCents ? "调整预算" : "设置我的预算"}
-                      <ArrowRight size={15} />
-                    </button>
-                  </section>
-                  <MonthlyReviewSummary month={month} today={today} stats={reviewStats} onOpen={() => navigate("review")} />
-                  <section className="panel">
-                    <div className="panel-heading">
-                      <div>
-                        <h2 className="panel-title">钱都花在哪了</h2>
-                        <p className="panel-subtitle">
-                          分类净支出 · 含本月到账退款
-                        </p>
-                      </div>
-                      <BarChart3 size={20} className="text-muted" />
-                    </div>
-                    {onPendingSms && (
-                      <div className="category-pending">
-                        <div>
-                          <strong>{pendingSmsCount ? `${pendingSmsCount} 条短信待确认` : "暂无待确认短信"}</strong>
-                          <span>核对后计入账本</span>
-                        </div>
-                        <button className="button secondary small" type="button" onClick={onPendingSms}>
-                          去确认 <ArrowRight size={16} aria-hidden="true" />
-                        </button>
-                      </div>
-                    )}
-                    {stats.uncategorizedCount > 0 && (
-                      <div className="category-pending">
-                        <div>
-                          <strong>{stats.uncategorizedCount} 笔待分类</strong>
-                          <span>净支出 {formatMoney(unclassifiedNetCents)}</span>
-                        </div>
-                        <button
-                          className="button secondary small"
-                          type="button"
-                          onClick={reviewUnclassified}
-                        >
-                          去整理 <ArrowRight size={16} aria-hidden="true" />
-                        </button>
-                      </div>
-                    )}
-                    {classifiedCategories.length > 0 ? (
+                    <p className="budget-note">{stats.budgetRemainingCents >= 0
+                      ? `还可以花 ${formatMoney(stats.budgetRemainingCents)}`
+                      : `超预算 ${formatMoney(-stats.budgetRemainingCents)}`}</p>
+                  </>}
+                </section>
+                {classifiedCategories.length > 0 && <details className="panel full-width overview-disclosure">
+                  <summary><h2 className="panel-title">分类净支出</h2><ChevronRight size={17} aria-hidden="true" /></summary>
+                  <p className="panel-subtitle">含本月到账退款</p>
                       <div className="category-list">
                         {classifiedCategories.map((item, index) => {
                           const color = COLORS[index % COLORS.length];
@@ -1433,105 +1302,24 @@ export default function App({
                           );
                         })}
                       </div>
-                    ) : stats.uncategorizedCount === 0 ? (
-                      <Empty title="消费去向，慢慢就清楚了">
-                        记下消费并选好分类，这里就会长出你的月度画像。
-                      </Empty>
-                    ) : null}
-                  </section>
-                  <section className="insight-card">
-                    <div className="section-label">
-                      <Layers3 size={17} />
-                      账本小提醒
-                    </div>
-                    <h2>{monthTransactions.length ? "记得完整，比记得多更重要" : "一杯咖啡，也是一个开始"}</h2>
-                    <p>银行卡短信可能不包含零钱、余额支付。导入支付账单，补齐每月的消费拼图。</p>
-                    <button className="button ghost small" onClick={() => navigate("capture")}>
-                      补充我的账单 <ArrowRight size={16} />
-                    </button>
-                    <div className="stat-card">
-                      <span className="stat-label">本月消费与退款记录</span>
-                      <span className="stat-value">
-                        {stats.count}
-                        <small> 笔</small>
-                      </span>
-                      <span className="stat-note">转账和收入不计入净支出</span>
-                    </div>
-                  </section>
-                  <section className="panel full-width">
-                    <div className="panel-heading">
-                      <div>
-                        <h2 className="panel-title">最近的几笔</h2>
-                        <p className="panel-subtitle">生活的细节，都在这里</p>
-                      </div>
-                      <button
-                        className="button ghost small"
-                        onClick={() => navigate("transactions")}
-                      >
-                        全部账目
-                        <ArrowRight size={15} />
-                      </button>
-                    </div>
-                    {monthTransactions.length ? (
-                      <div className="transaction-list">
-                        {monthTransactions.slice(0, 5).map(row)}
-                      </div>
-                    ) : (
-                      <Empty title="这个月的账本还是空白">
-                        从一条短信、一份账单，或一笔手动记录开始。
-                        <br />
-                        少一点猜测，多一点清楚。
-                      </Empty>
-                    )}
-                  </section>
-                  <section className="panel full-width">
-                    <div className="panel-heading">
-                      <div>
-                        <h2 className="panel-title">本月账目核对</h2>
-                        <p className="panel-subtitle">
-                          金额完整性需要你结合各平台账单确认
-                        </p>
-                      </div>
-                      <span
-                        className={`pill ${isChecked ? "success" : "warning"}`}
-                      >
-                        {isChecked ? "已标记核对" : "待核对"}
-                      </span>
-                    </div>
-                    <div className="coverage-list">
-                      <div className="coverage-item">
-                        <Smartphone size={19} />
-                        <span>检查银行卡短信是否漏记</span>
-                      </div>
-                      <div className="coverage-item">
-                        <CreditCard size={19} />
-                        <span>补充零钱、余额消费和退款</span>
-                      </div>
-                      <div className="coverage-item">
-                        <ShieldCheck size={19} />
-                        <span>确认重复记录，再核对平台总额</span>
-                      </div>
-                    </div>
-                    <button
-                      className="button secondary small"
-                      onClick={() =>
-                        persist(
-                          {
-                            ...data,
-                            billCheckedMonths: isChecked
-                              ? data.billCheckedMonths.filter(
-                                  (m) => m !== month,
-                                )
-                              : [...data.billCheckedMonths, month],
-                          },
-                          isChecked ? "已改为待核对" : "已标记本月核对完成",
-                        )
-                      }
-                    >
+                </details>}
+                <details className="panel full-width overview-disclosure">
+                  <summary>
+                    <h2 className="panel-title">账单核对</h2>
+                    <span className="overview-disclosure-state">{isChecked ? "已核对" : "待核对"}</span>
+                    <ChevronRight size={17} aria-hidden="true" />
+                  </summary>
+                  <p>对照银行卡和支付平台账单，补齐漏记的支出、退款，检查重复记录。</p>
+                  <div className="form-actions">
+                    <button className="button ghost small" type="button" onClick={() => navigate("capture")}>补录账目</button>
+                    <button className="button secondary small" type="button" onClick={() => persist({
+                      ...data,
+                      billCheckedMonths: isChecked ? data.billCheckedMonths.filter(m => m !== month) : [...data.billCheckedMonths, month],
+                    }, isChecked ? "已改为待核对" : "已标记本月核对完成")}>
                       {isChecked ? "改为待核对" : "我已核对本月账单"}
                     </button>
-                  </section>
-                </div>
+                  </div>
+                </details>
               </div>
             )}
             {page === "review" && (
@@ -1552,35 +1340,22 @@ export default function App({
             )}
             {page === "transactions" && (
               <div className="page">
-                <section className="panel">
+                <section className="panel" aria-label="账目列表">
                   <div className="panel-heading transaction-list-heading">
-                    <div>
-                      <h2 className="panel-title">
-                        {displayMonth(month)}的账目
-                      </h2>
-                      <p className="panel-subtitle">
-                        {monthTransactions.length} 笔记录 · 净支出{" "}
-                        {formatMoney(stats.netCents)}
-                      </p>
-                    </div>
+                    <p className="panel-subtitle">{monthTransactions.length} 笔记录 · 净支出 {formatMoney(stats.netCents)}</p>
                     <div className="transaction-list-actions">
                       <button className="button secondary small" type="button" onClick={() => navigate("capture")}>
                         <Upload size={16} aria-hidden="true" />导入与补录
                       </button>
-                      <button
-                        className="button secondary small"
-                        disabled={!monthTransactions.length}
-                        onClick={() =>
-                          download(
-                            exportCsv(monthTransactions),
-                            `moneytrail-${month}.csv`,
-                            "text/csv;charset=utf-8",
-                          )
-                        }
-                      >
-                        <ArrowUpToLine size={16} />
-                        导出本月
-                      </button>
+                      <details className="transaction-list-more">
+                        <summary className="button ghost small">更多操作 <ChevronDown size={15} aria-hidden="true" /></summary>
+                        <div>
+                          <button className="button secondary small" type="button" disabled={!monthTransactions.length}
+                            onClick={() => download(exportCsv(monthTransactions), `moneytrail-${month}.csv`, "text/csv;charset=utf-8")}>
+                            <ArrowUpToLine size={16} aria-hidden="true" />导出本月
+                          </button>
+                        </div>
+                      </details>
                     </div>
                   </div>
                   <div className="filter-row">
@@ -1593,29 +1368,26 @@ export default function App({
                         onChange={(e) => setQuery(e.target.value)}
                       />
                     </div>
-                    <select
-                      aria-label="筛选分类"
-                      value={category}
-                      onChange={(e) => setCategory(e.target.value)}
-                    >
-                      <option>全部</option>
-                      {CATEGORIES.map((c) => (
-                        <option key={c}>{c}</option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="筛选记录类型"
-                      value={kindFilter}
-                      onChange={(e) => setKindFilter(e.target.value)}
-                    >
-                      <option value="全部">全部类型</option>
-                      <option value="spending">支出与退款</option>
-                      {Object.entries(KIND_NAMES).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {v}
-                        </option>
-                      ))}
-                    </select>
+                    <details className="transaction-filters" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
+                      <summary className={`button small ${filtersActive ? "secondary" : "ghost"}`}>
+                        {filtersActive ? "已筛选" : "筛选"} <ChevronDown size={15} aria-hidden="true" />
+                      </summary>
+                      <div className="transaction-filter-fields">
+                        <select aria-label="筛选分类" value={category} onChange={(e) => setCategory(e.target.value)}>
+                          <option value="全部">全部分类</option>
+                          {CATEGORIES.map(c => <option key={c}>{c}</option>)}
+                        </select>
+                        <select aria-label="筛选记录类型" value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
+                          <option value="全部">全部类型</option>
+                          <option value="spending">支出与退款</option>
+                          {Object.entries(KIND_NAMES).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+                        </select>
+                        {filtersActive && <button className="button ghost small" type="button" onClick={() => {
+                          setCategory("全部");
+                          setKindFilter("全部");
+                        }}>清除筛选</button>}
+                      </div>
+                    </details>
                   </div>
                   {filtered.length ? (
                     <div className="transaction-list">{filtered.map(row)}</div>
@@ -1629,7 +1401,7 @@ export default function App({
                     >
                       {monthTransactions.length
                         ? "试试其他关键词或筛选条件。"
-                        : "记下第一笔，就离了解自己的消费更近一步。"}
+                        : null}
                     </Empty>
                   )}
                 </section>
@@ -1638,15 +1410,6 @@ export default function App({
               <div className="page" hidden={page !== "capture"}>
                 <div className="capture-layout">
                   <section className="panel">
-                    <div className="panel-heading">
-                      <div>
-                        <h2 className="panel-title">记录与导入</h2>
-                        <p className="panel-subtitle">
-                          识别结果需要核对，确认后才会存入账本
-                        </p>
-                      </div>
-                      <FileText size={21} className="text-muted" />
-                    </div>
                     <div className="tabs screenshot-capture-tabs" role="tablist" aria-label="录入方式">
                       <button
                         id="sms-tab"
@@ -1698,9 +1461,8 @@ export default function App({
                             onChange={(e) => setSmsText(e.target.value)}
                           />
                           <p className="help-text">
-                            每次识别一条。自动提取金额和时间；短信没有的商户信息，需要你补充。
+                            每次识别一条。
                           </p>
-                          {onSmsAutomation && <button className="button secondary small" onClick={onSmsAutomation}><Smartphone size={16} />设置短信自动记账</button>}
                           {merchantRulesLoading && <p className="help-text" role="status">正在读取个人商户规则…</p>}
                         </div>
                         <div className="form-actions">
@@ -1711,12 +1473,6 @@ export default function App({
                           >
                             <FileText size={17} />
                             识别短信
-                          </button>
-                          <button
-                            className="button secondary"
-                            onClick={() => setEditor({ draft: newDraft() })}
-                          >
-                            手动记一笔
                           </button>
                         </div>
                       </div>
@@ -1757,10 +1513,9 @@ export default function App({
                       </div>
                     ) : null}
                     <div id="screenshot-panel" role="tabpanel" aria-labelledby="screenshot-tab" hidden={captureMode !== "screenshot"}>
-                      <p className="help-text">{cloudMode ? "确认保存后记入当前登录账户，可在“我的账户”核对邮箱。" : "确认保存后记入此设备的本机账本。"}</p>
-                      <AlipayScreenshotCapture incoming={incomingScreenshot} rules={merchantRules} rulesLoading={merchantRulesLoading} onReview={reviewScreenshot} onConsumeIncoming={clearScreenshotIntake} />
+                      <AlipayScreenshotCapture incoming={incomingScreenshot} rules={merchantRules} rulesLoading={merchantRulesLoading} onReview={reviewScreenshot} onSave={saveScreenshot} onConsumeIncoming={clearScreenshotIntake} />
                     </div>
-                    {importMessages.length > 0 && (
+                    {capturePreviewMode === captureMode && importMessages.length > 0 && (
                       <div className="notice warning" role="status">
                         <ul>
                           {importMessages.map((m, i) => (
@@ -1770,49 +1525,14 @@ export default function App({
                       </div>
                     )}
                   </section>
-                  <aside className="capture-intro">
-                    <div className="section-label">一点小提示</div>
-                    <h2>
-                      信息越完整，
-                      <br />
-                      消费越明白。
-                    </h2>
-                    <div className="method-list">
-                      <div className="method-card">
-                        <Smartphone size={21} />
-                        <div>
-                          <strong>银行卡短信打底</strong>
-                          <p>银行卡扣款通常有短信，余额支付可能没有。</p>
-                        </div>
-                      </div>
-                      <div className="method-card">
-                        <CreditCard size={21} />
-                        <div>
-                          <strong>支付账单补全</strong>
-                          <p>用微信、支付宝账单补充商户与余额消费。</p>
-                        </div>
-                      </div>
-                      <div className="method-card">
-                        <ShieldCheck size={21} />
-                        <div>
-                          <strong>先核对，再入账</strong>
-                          <p>相近金额和时间只提示疑似重复，由你决定保留。</p>
-                        </div>
-                      </div>
-                    </div>
-                    <p className="help-text">
-                      {onSmsAutomation ? "在短信自动记账中连接 iPhone 快捷指令。群收款每次待确认，确认后才计入账本。" : "当前支持粘贴短信。登录云端账户后可连接 iPhone 快捷指令。"}
-                    </p>
-                  </aside>
                 </div>
-                {previews.length > 0 && (
+                {capturePreviewMode === captureMode && previews.length > 0 && (
                   <section className="panel">
                     <div className="panel-heading">
                       <div>
-                        <h2 className="panel-title">入账前，再看一眼</h2>
+                        <h2 className="panel-title">核对导入记录</h2>
                         <p className="panel-subtitle">
-                          共 {previews.length} 笔，已选择 {selectedCount}{" "}
-                          笔。疑似重复记录默认不勾选。
+                          共 {previews.length} 笔，已选 {selectedCount} 笔
                         </p>
                       </div>
                       <button
@@ -1822,7 +1542,7 @@ export default function App({
                           setImportMessages([]);
                         }}
                       >
-                        清空待确认记录
+                        清空本次导入
                       </button>
                     </div>
                     <div className="preview-list">
@@ -1857,7 +1577,7 @@ export default function App({
                               <p className="text-danger">
                                 疑似重复：{p.duplicates[0].merchant} ·{" "}
                                 {p.duplicates[0].date.replace("T", " ")}
-                                。确认是另一笔消费后再勾选。
+                                。确认是另一笔交易后再勾选。
                               </p>
                             )}
                             {p.warnings.map((w, i) => (
@@ -1907,61 +1627,25 @@ export default function App({
                         <Check size={17} />
                         确认保存 {selectedCount} 笔
                       </button>
-                      <span className="help-text">
-                        仅保存勾选的记录，可在账目中继续修改。
-                      </span>
                     </div>
                   </section>
                 )}
               </div>
             {page === "settings" && (
               <div className="page settings-grid">
-                <QuickStartSettings projectUrl={cloudProjectUrl} onSmsAutomation={onSmsAutomation} onScreenshotSetup={() => setScreenshotSetupOpen(true)} />
-                {accountPanel}
+                <QuickStartSettings onSmsAutomation={onSmsAutomation} onScreenshotSetup={() => setScreenshotSetupOpen(true)} />
+                {accountPanel ?? (accountControls && <section className="setting-card settings-account">
+                  <div className="setting-heading"><h2>账户</h2></div>
+                  {accountControls}
+                </section>)}
                 <AppUpdateSettings />
-                <section className="setting-card">
-                  <div className="setting-heading">
-                    <Wallet size={23} />
-                    <h2>给每个月一个预算</h2>
-                  </div>
-                  <p>
-                    当前月预算：
-                    <strong>
-                      {data.budgetCents
-                        ? formatMoney(data.budgetCents)
-                        : "未设置"}
-                    </strong>
-                  </p>
-                  <p className="help-text">
-                    这个额度用于各月的预算对照。净支出按消费发生月份减去该月到账退款计算。
-                  </p>
-                  <div className="review-actions">
-                    <button className="button secondary" onClick={startBudget}>
-                      调整月预算
-                    </button>
-                    <button className="button secondary" onClick={() => setReviewEditor({ annualYear: Number(today.slice(0, 4)) })}>
-                      年度分类预算
-                    </button>
-                  </div>
-                </section>
                 <section className="setting-card data-location">
                   <div className="setting-heading">
                     <ShieldCheck size={23} />
-                    <h2>数据在哪里</h2>
+                    <h2>账本与数据</h2>
                   </div>
-                  <p><strong>{cloudMode ? "账号模式" : "仅在本机"}</strong> · {cloudMode ? "当前账户的云端账本与此浏览器的离线副本" : "当前设备与浏览器的独立账本"}</p>
-                  <p>
-                    已保存 <strong>{data.transactions.length}</strong>{" "}
-                    笔记录，{cloudMode ? "按当前账户同步至云端。" : "仅限当前设备与浏览器。"}
-                  </p>
-                  <p className="help-text">
-                    {cloudMode ? "请确认显示“已同步”后再换设备。完整备份仍建议定期导出；恢复备份会替换当前账户账本并同步至其他设备。" : "换设备、清理浏览器数据前请先备份。主屏幕应用与浏览器也可能使用独立存储，可通过备份转移。"}
-                  </p>
-                  {cloudMode && <p className="help-text">云端服务：<code>{cloudProjectUrl ? new URL(cloudProjectUrl).hostname : "当前连接的服务数据库"}</code>。账目按账户隔离；本机离线副本和导出文件仍是明文。</p>}
-                  <p className="help-text">截图在手机上提取文字，图片不上传；账单文件在本机解析。{cloudMode ? "确认保存的账目会同步到当前账户。短信自动记账会将筛选后的短信正文发送到服务器解析，待确认期间保留原文，入账后移除原文并保留脱敏凭据。" : "此模式新建或导入的账目不上传，也不提供云端短信接入操作。连接账户时，本机账本仍需你确认迁移后才会上传。"}</p>
-                  {!cloudMode && <p className="help-text">切换本机模式不会停用手机上已配置的短信自动化。若要停止短信上传，请先在账号短信设置停用接入，或关闭对应自动化。</p>}
-                  {!cloudMode && <p className="help-text">{backupMetadata?.lastExportAt ? `上次发起完整备份下载：${new Date(backupMetadata.lastExportAt).toLocaleString("zh-CN")}` : "尚无完整备份下载记录。提醒会在打开应用时检查，不会在网页关闭后主动推送。"}</p>}
-                  <p className="help-text">CSV 适合用表格查看。完整 JSON 备份会保留账目、预算、原始来源和退款关联，可用来恢复账本。</p>
+                  <p><strong>{cloudMode ? "账号模式" : "仅在本机"}</strong> · 已保存 <strong>{data.transactions.length}</strong> 笔记录</p>
+                  <p className="help-text">完整备份可恢复账本、预算和退款关联。CSV 用于表格查看。</p>
                   <div className="form-actions">
                     <button
                       className="button primary"
@@ -1991,43 +1675,40 @@ export default function App({
                       导出全部 CSV
                     </button>
                   </div>
+                  <details className="setting-details">
+                    <summary>存储与隐私</summary>
+                    <p>{cloudMode ? "账目按账户同步，浏览器保留离线副本。换设备前请确认已同步。恢复会替换当前账户账本并同步至其他设备。" : "账目仅存于当前设备和浏览器。换设备、清理浏览器数据前请先备份。主屏幕应用与浏览器可能使用独立存储，可通过备份转移。"}</p>
+                    {cloudMode && <p>云端服务 <code>{cloudProjectUrl ? new URL(cloudProjectUrl).hostname : "当前连接的服务数据库"}</code>。本机离线副本和导出文件是明文。</p>}
+                    <p>截图在手机上提取文字，图片留在手机。账单文件在本机解析。{cloudMode ? "短信自动记账会发送筛选后的短信正文，待确认期间保留原文，入账后仅保留脱敏凭据。" : "连接账户后，确认迁移才会上传本机账目。若要停止已配置的短信上传，请在账户短信设置停用接入，或关闭手机自动化。"}</p>
+                    {!cloudMode && <p>{backupMetadata?.lastExportAt ? `上次发起完整备份下载 ${new Date(backupMetadata.lastExportAt).toLocaleString("zh-CN")}` : "尚无完整备份下载记录。备份提醒在打开应用时检查。"}</p>}
+                  </details>
                 </section>
-                <section className="setting-card">
-                  <div className="setting-heading">
-                    <CircleHelp size={23} />
-                    <h2>这本账，怎么算？</h2>
-                  </div>
+                <details className="setting-card setting-disclosure">
+                  <summary><CircleHelp size={18} aria-hidden="true" />记账规则</summary>
                   <p>
                     净支出 = 支出 −
                     退款。收入单独记录，转账、充值、信用卡还款不计消费；信用卡消费在购买时记录。
                   </p>
                   <p>
-                    退款计入实际到账月份，可能使该月净支出为负。明确商户可按日常规则分类；账号模式下，仍是“待分类”的消费可在短信自动记账中预览并批量整理。
+                    退款计入实际到账月份，当月净支出可能为负。
                   </p>
                   <p className="help-text">
                     相同来源交易编号会跳过重复导入；其他相近记录只给出提醒，不会自动删除。
                   </p>
-                </section>
-                <section className="setting-card">
-                  <div className="setting-heading">
-                    <Trash2 size={23} />
-                    <h2>重新开始</h2>
-                  </div>
+                </details>
+                <details className="setting-card setting-disclosure setting-danger">
+                  <summary><Trash2 size={18} aria-hidden="true" />清空账本</summary>
                   <p className="help-text">
                     {cloudMode ? "清空会同步至当前账户的其他设备。建议先导出完整备份，已删除的数据无法直接撤销。" : "清空仅影响当前设备。建议先导出完整备份，已删除的数据无法直接撤销。"}
                   </p>
                   <button className="button danger" onClick={clearAll}>
                     {cloudMode ? "清空账户账本" : "清空本机数据"}
                   </button>
-                </section>
+                </details>
               </div>
             )}
           </>
         )}
-        <footer className="app-footer">
-          <Layers3 size={14} />
-          <span>慢慢记账，明明白白生活。</span>
-        </footer>
       </main>
       <nav className="mobile-nav" aria-label="移动端主导航">
         {NAV.map(({ page: p, name, Icon }) => (

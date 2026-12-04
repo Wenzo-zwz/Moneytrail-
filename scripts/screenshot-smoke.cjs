@@ -103,6 +103,7 @@ async function localWorkflow(browser,app,width){const {context:ctx,page,errors}=
   assert.equal(await modal.getByLabel('发生时间',{exact:true}).inputValue(),'','missing date stays blank');
   await modal.getByRole('button',{name:'确认保存',exact:true}).click();assert.equal((await localBook(page)).transactions.length,0);
   await modal.getByLabel('发生时间',{exact:true}).fill(DATE);await modal.getByRole('button',{name:'确认保存',exact:true}).click();
+  await page.locator('.screenshot-saved').waitFor();
   const book=await localBook(page);assert.equal(book.transactions.length,1);assert.equal(book.transactions[0].source,'alipay');assert.equal(book.transactions[0].amountCents,3840);assert.equal(book.transactions[0].date,DATE);assert.equal(book.transactions[0].sourceRef,undefined);assert.equal(book.transactions[0].smsEvidence,undefined);
   await page.evaluate(value=>{location.hash='screenshot='+encodeURIComponent(value);},TEXT);
   await page.getByText('收到新的截图文字',{exact:true}).waitFor();assert.equal(await text.inputValue(),TEXT);
@@ -123,10 +124,14 @@ async function cloudWorkflow(browser,app){const service=backend(app),{context:ct
   await page.evaluate(value=>{location.hash='screenshot='+encodeURIComponent(value);},WECHAT);
   await page.getByRole('button',{name:'使用新截图',exact:true}).click();
   assert.equal(await page.getByLabel('支付来源：示例咖啡店',{exact:true}).inputValue(),'wechat');
-  await page.getByRole('button',{name:'核对并记账',exact:true}).click();
-  const wechatModal=page.getByRole('dialog',{name:'记下一笔',exact:true});assert.equal(await wechatModal.getByLabel('发生时间',{exact:true}).inputValue(),DATE);
-  await wechatModal.getByRole('button',{name:'确认保存',exact:true}).click();await until(()=>service.accepted.length===2,'WeChat screenshot sync');
+  await page.locator('.screenshot-candidate').getByRole('button',{name:'确认保存',exact:true}).click();
+  await until(()=>service.accepted.length===2,'direct WeChat screenshot sync');
   assert.equal(service.books.get(A).transactions[2].source,'wechat');assert.equal(service.books.get(B).transactions.length,0);
+  await page.evaluate(value=>{location.hash='screenshot='+encodeURIComponent(value);},WECHAT);
+  await page.getByRole('button',{name:'使用新截图',exact:true}).click();
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.locator('.screenshot-candidate').getByRole('button',{name:'确认保存',exact:true}).click();
+  assert.equal(service.accepted.length,2,'the direct review action must still check for duplicates');
   await page.getByRole('button',{name:'我的账户',exact:true}).click();await page.getByRole('button',{name:'退出登录并清除本机副本',exact:true}).click();await page.getByRole('button',{name:'登录我的账本',exact:true}).waitFor();
   await page.getByLabel('邮箱',{exact:true}).fill('b@example.test');await page.getByLabel('密码',{exact:true}).fill('Fixture-password-123!');await page.getByRole('button',{name:'登录我的账本',exact:true}).click();await page.getByRole('button',{name:'账目',exact:true}).click();await page.getByRole('button',{name:'导入与补录',exact:true}).click();await page.getByRole('tab',{name:'截图记账',exact:true}).click();assert.equal(await page.getByLabel('截图提取的文字',{exact:true}).inputValue(),'','capture must not cross account switch');
   await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('button',{name:'开通短信自动记账',exact:true}).waitFor();
@@ -142,10 +147,21 @@ async function platformWorkflow(browser,app,source,override){const {context:ctx,
   const selected=page.getByLabel('支付来源：示例咖啡店',{exact:true});assert.equal(await selected.inputValue(),source);
   if(override)await selected.selectOption(override);
   assert.equal((await localBook(page)).transactions.length,0);
-  await page.getByRole('button',{name:'核对并记账',exact:true}).click();
-  const modal=page.getByRole('dialog',{name:'记下一笔',exact:true});assert.equal(await modal.getByLabel('发生时间',{exact:true}).inputValue(),DATE);
-  await modal.getByRole('button',{name:'确认保存',exact:true}).click();
+  const card=page.locator('.screenshot-candidate');
+  if(override){
+    await card.getByRole('button',{name:'修改信息',exact:true}).click();
+    const modal=page.getByRole('dialog',{name:'记下一笔',exact:true});assert.equal(await modal.getByLabel('发生时间',{exact:true}).inputValue(),DATE);
+    await modal.getByLabel('商户 / 对方',{exact:true}).fill('修正后的咖啡店');
+    await modal.getByRole('button',{name:'确认保存',exact:true}).click();
+  }else await card.getByRole('button',{name:'确认保存',exact:true}).click();
+  await card.getByText('已入账',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('dialog',{name:'记下一笔',exact:true}).count(),0);
+  assert.equal(await card.getByRole('button',{name:'确认保存',exact:true}).count(),0,'a saved candidate cannot be saved twice');
   const book=await localBook(page);assert.equal(book.transactions.length,1);assert.equal(book.transactions[0].source,override||source);assert.equal(book.transactions[0].note,'截图识别');
+  assert.equal(book.transactions[0].date,DATE);
+  if(override)assert.equal(book.transactions[0].merchant,'修正后的咖啡店');
+  assert((await card.innerText()).includes(book.transactions[0].merchant),'the saved candidate stays identifiable');
+  assert((await card.innerText()).includes((book.transactions[0].amountCents/100).toFixed(2)));
   await privacy(page);assert.deepEqual(errors,[]);
   pass(`payment source ${source}${override?' explicitly corrected to '+override:''}, including legacy-link compatibility, is preserved on save`);
 }finally{await ctx.close();}}
@@ -153,17 +169,17 @@ async function billWorkflow(browser,app,columns=false,missingHeading=false){cons
   const input=columns?BILL_COLUMNS:BILL;
   await open(page,app.base,missingHeading?input.replace('14:141\n账单详情\n:!!! 4G 72','14:56\n<'):input);
   await page.getByRole('heading',{name:'示例云南小吃店',exact:true}).waitFor();
-  await until(()=>page.getByRole('heading',{name:'截图识别结果 · 1 笔待核对',exact:true}).evaluate(el=>el===document.activeElement),'incoming screenshot should focus its review result');
+  await until(()=>page.getByRole('heading',{name:'截图识别结果',exact:true}).evaluate(el=>el===document.activeElement),'incoming screenshot should focus its review result');
   assert.equal(await page.getByLabel('截图提取的文字',{exact:true}).isVisible(),false,'raw OCR is collapsed after automatic recognition');
   const source=page.getByLabel('支付来源：示例云南小吃店',{exact:true});
   assert.equal(await source.inputValue(),'manual','an unbranded bill needs source confirmation');
   assert.equal((await localBook(page)).transactions.length,0,'a real bill layout must remain a preview');
   await source.selectOption('alipay');
-  await page.getByRole('button',{name:'核对并记账',exact:true}).click();
-  const modal=page.getByRole('dialog',{name:'记下一笔',exact:true});
-  assert.equal(await modal.getByLabel('发生时间',{exact:true}).inputValue(),'2026-11-16T12:32');
-  assert.equal(await modal.getByLabel('金额（元）',{exact:true}).inputValue(),'28.70');
-  await modal.getByRole('button',{name:'确认保存',exact:true}).click();
+  const card=page.locator('.screenshot-candidate');
+  assert((await card.innerText()).includes('2026-11-16 12:32'));
+  assert((await card.innerText()).includes('28.70'));
+  await card.getByRole('button',{name:'确认保存',exact:true}).click();
+  await card.getByText('已入账',{exact:true}).waitFor();
   const book=await localBook(page);assert.equal(book.transactions.length,1);
   assert.equal(book.transactions[0].merchant,'示例云南小吃店');assert.equal(book.transactions[0].amountCents,2870);
   assert.equal(book.transactions[0].source,'alipay');assert.equal(book.transactions[0].date,'2026-11-16T12:32');
@@ -227,7 +243,7 @@ async function quickStartWorkflow(browser,app){const {context:ctx,page,errors}=a
   for(const name of ['1. 安装通用快捷指令','2. 绑定轻点背面两下','3. 试记并保存第一笔'])await setup.getByRole('heading',{name,exact:true}).waitFor();
   await setup.getByText('配置 iPhone 截图快捷指令',{exact:true}).click();await setup.getByRole('button',{name:'复制地址前缀',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.__quickStartCopied),app.base+'#screenshot=');
-  assert((await setup.innerText()).includes('上方候选卡显示金额，表示提取成功'));
+  assert((await setup.innerText()).includes('信息齐全时点「确认保存」，有缺项时先补齐'));
   assert(await setup.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'320px setup dialog must fit without horizontal scrolling');
   assert.equal((await localBook(page)).transactions.length,0);await privacy(page);await page.screenshot({path:path.join(OUT,'quick-start-screenshot-320.png'),fullPage:true,animations:'disabled'});
   await page.evaluate(value=>{location.hash='screenshot='+encodeURIComponent(value);},WECHAT);
@@ -238,11 +254,12 @@ async function quickStartWorkflow(browser,app){const {context:ctx,page,errors}=a
   assert.equal(await quick.getByRole('button',{name:'设置月预算',exact:true}).count(),0);
   await quick.getByText('添加到 iPhone 主屏幕',{exact:true}).click();
   await quick.getByText(/用 Safari 打开 MoneyTrail/).waitFor();
-  await page.getByRole('button',{name:'调整月预算',exact:true}).click();
+  await page.getByRole('button',{name:'总览',exact:true}).click();
+  await page.getByRole('region',{name:'本月预算',exact:true}).getByRole('button',{name:'设置预算',exact:true}).click();
   await page.getByRole('dialog',{name:'设置月预算',exact:true}).getByRole('button',{name:'取消',exact:true}).click();
   await page.getByRole('button',{name:'账目',exact:true}).click();await page.getByRole('button',{name:'导入与补录',exact:true}).click();
   await page.getByRole('tab',{name:'粘贴银行短信',exact:true}).click();
-  await page.getByRole('button',{name:'手动记一笔',exact:true}).click();
+  await page.getByRole('button',{name:'记一笔',exact:true}).click();
   await page.getByRole('dialog',{name:'记下一笔',exact:true}).getByRole('button',{name:'取消',exact:true}).click();
   assert.equal((await localBook(page)).transactions.length,0);assert.deepEqual(errors,[]);pass('320px quick start keeps screenshot setup and the home-screen guide, with manual entry and budget available at their main locations');
 }finally{await ctx.close();}}
