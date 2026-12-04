@@ -38,7 +38,7 @@ function identity(request) {
   try { return JSON.parse(Buffer.from((request.headers().authorization || "").split(".")[1], "base64url").toString()).sub; }
   catch { return null; }
 }
-function mockBackend({ missingSms = false, ordinaryPending = false, missingReprocess = false, groupedBalancePending = false, incomePending = false, missingSummary = false, smsBeta = false } = {}) {
+function mockBackend({ missingSms = false, ordinaryPending = false, batchPending = false, missingReprocess = false, groupedBalancePending = false, incomePending = false, missingSummary = false, smsBeta = false } = {}) {
   const ledgers = new Map([[OWNER, { data: { ...empty(), budgetCents: 900000, transactions: [manual], billCheckedMonths: ["2026-09"] }, revision: 1, updated_at: "2026-10-22T11:00:00Z" }], [MEMBER, { data: empty(), revision: 1, updated_at: "2026-10-22T11:00:00Z" }]]);
   const inboxes = new Map([[OWNER, [
     { id: GROUP, received_at: "2026-10-22T11:27:00Z", status: "pending", raw_text: RAW, draft: { kind: "expense", amountCents: 3090, date: "2026-10-22T19:27", merchant: "财付通-群收款", category: "待分类", source: "sms", note: "" }, warnings: ["群收款需确认是消费还是转账。"], reason: null, transaction_id: null },
@@ -80,12 +80,23 @@ function mockBackend({ missingSms = false, ordinaryPending = false, missingRepro
     configs.set(OWNER, { ...configs.get(OWNER), enabled: true, created_at: "2026-10-22T11:00:00Z", last_received_at: "2026-10-23T01:47:24Z" });
     ledgers.get(OWNER).data.billCheckedMonths.push("2026-10");
   }
-  if (ordinaryPending) {
-    const examples = [["街角咖啡店", 1200, "食品酒水"], ["滴滴打车", 2350, "交通出行"], ["美团外卖", 880, "食品酒水"], ["社区日用品店", 1680, "居住与家用"]];
-    const records = examples.map(([merchant, amountCents, category], index) => {
+  if (ordinaryPending || batchPending) {
+    const examples = batchPending ? [
+      ["街角咖啡店", 1200, "食品酒水", "咖啡奶茶"],
+      ["街角咖啡店", 1300, "食品酒水", "咖啡奶茶"],
+      ["街角咖啡店", 1400, "食品酒水", "咖啡奶茶"],
+      ["街角咖啡店", 1600, "食品酒水", "咖啡奶茶"],
+      ["街角咖啡店", 1500, "食品酒水", "食品采购"],
+      ["街角咖啡店", 1800, "食品酒水", "食品采购"],
+      ["滴滴打车", 2350, "交通出行", "打车"],
+      ["滴滴打车", 1950, "交通出行", "打车"],
+      ["本人账户互转", 8000, "其他", undefined, "transfer"],
+      ["未分类商户", 2750, "待分类"],
+    ] : [["街角咖啡店", 1200, "食品酒水"], ["滴滴打车", 2350, "交通出行"], ["美团外卖", 880, "食品酒水"], ["社区日用品店", 1680, "居住与家用"]];
+    const records = examples.map(([merchant, amountCents, category, subcategory, kind = "expense"], index) => {
       const id = `34000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
-      ordinaryIds.add(id); reprocessedDrafts.set(id, { kind: "expense", amountCents, date: `2026-10-22T19:1${index}`, merchant, category, source: "sms", note: "" });
-      return { id, received_at: `2026-10-22T11:1${index}:00Z`, status: "pending", raw_text: `尾号xxxx卡10月22日19:1${index}支出(${merchant})${(amountCents / 100).toFixed(2)}元，余额8xxxx元。【工商银行】`, draft: { kind: "expense", amountCents, date: `2026-10-22T19:1${index}`, merchant, category: "待分类", source: "sms", note: "" }, warnings: ["交易用途尚不明确，请核对后确认。"], reason: null, transaction_id: null };
+      ordinaryIds.add(id); reprocessedDrafts.set(id, { kind, amountCents, date: `2026-10-22T19:1${index}`, merchant, category, ...(subcategory ? { subcategory } : {}), source: "sms", note: "" });
+      return { id, received_at: `2026-10-22T11:1${index}:00Z`, status: "pending", raw_text: `尾号xxxx卡10月22日19:1${index}支出(${merchant})${(amountCents / 100).toFixed(2)}元，余额8xxxx元。【工商银行】`, draft: { kind, amountCents, date: `2026-10-22T19:1${index}`, merchant, category: "待分类", source: "sms", note: "" }, warnings: ["交易用途尚不明确，请核对后确认。"], reason: null, transaction_id: null };
     });
     inboxes.set(OWNER, [...records, ...inboxes.get(OWNER)]);
     configs.set(OWNER, { ...configs.get(OWNER), enabled: true, created_at: "2026-10-22T11:00:00Z" });
@@ -94,6 +105,22 @@ function mockBackend({ missingSms = false, ordinaryPending = false, missingRepro
   const requests = []; const routeErrors = []; const secrets = []; const ledgerRead = { fail: false };
   const summaryRead = { fail: missingSummary };
   const config = (id) => ({ ...clone(configs.get(id)), pending_count: inboxes.get(id).filter((item) => item.status === "pending").length });
+  function recordPendingReceipt(owner, item) {
+    assert.equal(item.status, "pending");
+    const draft = clone(reprocessedDrafts.get(item.id));
+    const transaction = { ...draft, id: `sms-${item.id}`, sourceRef: `sms-${item.id}` };
+    const current = ledgers.get(owner);
+    ledgers.set(owner, {
+      data: {
+        ...current.data,
+        transactions: [...current.data.transactions, transaction],
+        billCheckedMonths: current.data.billCheckedMonths.filter(month => month !== transaction.date.slice(0, 7)),
+      },
+      revision: current.revision + 1,
+      updated_at: "2026-10-22T11:40:00Z",
+    });
+    Object.assign(item, { status: "recorded", raw_text: null, draft, warnings: [], reason: null, transaction_id: transaction.id });
+  }
   async function attach(context) {
     await context.route("**/*", async (route) => {
       try {
@@ -197,10 +224,9 @@ function mockBackend({ missingSms = false, ordinaryPending = false, missingRepro
               const item = inboxes.get(id).find(item => item.id === selected.id);
               assert(item && ordinaryIds.has(item.id), "only preview-eligible messages can be applied");
               if (item.status !== "pending") continue;
-              const draft = clone(reprocessedDrafts.get(item.id)); assert.deepEqual(selected.draft, draft);
-              const transaction = { ...draft, id: `sms-${item.id}`, sourceRef: `sms-${item.id}` }; const current = ledgers.get(id);
-              ledgers.set(id, { data: { ...current.data, transactions: [...current.data.transactions, transaction], billCheckedMonths: current.data.billCheckedMonths.filter(month => month !== transaction.date.slice(0, 7)) }, revision: current.revision + 1, updated_at: "2026-10-22T11:40:00Z" });
-              Object.assign(item, { status: "recorded", raw_text: null, draft, warnings: [], reason: null, transaction_id: transaction.id }); recorded++;
+              assert.deepEqual(selected.draft, reprocessedDrafts.get(item.id));
+              recordPendingReceipt(id, item);
+              recorded++;
             }
             return respond({ recorded_count: recorded, pending_count: inboxes.get(id).filter(item => item.status === "pending").length });
           }
@@ -239,7 +265,7 @@ function mockBackend({ missingSms = false, ordinaryPending = false, missingRepro
       }
     });
   }
-  return { attach, requests, routeErrors, ledgers, inboxes, configs, preferences, secrets, ledgerRead, summaryRead };
+  return { attach, requests, routeErrors, ledgers, inboxes, configs, preferences, secrets, ledgerRead, summaryRead, recordPendingReceipt };
 }
 async function ready(server, output) {
   const deadline = Date.now() + 20000;
@@ -335,6 +361,8 @@ async function overviewPendingSmsWorkflow(browser) {
     assert.equal(await page.locator(".sms-message.recorded, .sms-message.dismissed").count(), 0);
     assert.equal(fullInboxReads().length, 0, "pending selection must not filter just the first page of full history");
     assert.equal(pendingInboxReads()[0]?.id, OWNER);
+    await until(() => backend.requests.some(request => request.path.endsWith("/moneytrail_sms_preview_pending")), "read-only eligibility check");
+    assert.equal(await page.getByRole("button", { name: /^批量核对/ }).count(), 0, "receipts requiring manual review must not expose a batch action");
     assert.equal(await page.getByRole("heading", { name: "接收与记录", exact: true }).count(), 0);
     await noOverflow(page, "393px focused SMS review");
 
@@ -396,6 +424,111 @@ async function overviewPendingSmsWorkflow(browser) {
     assert.deepEqual(errors, []);
     assert.deepEqual(backend.routeErrors, []);
     passed("overview pending count opens only pending SMS beyond newer history, confirmation updates the ledger and count, and full history remains accessible");
+  } finally { await context.close(); }
+}
+
+async function overviewPendingBatchWorkflow(browser) {
+  const backend = mockBackend({ batchPending: true });
+  const eligibleIds = backend.inboxes.get(OWNER).slice(0, 8).map(item => item.id);
+  const { page, context, errors } = await fixture(browser, backend, { width: 320, sms: false });
+  const pendingWrites = () => backend.requests.filter(request => /\/moneytrail_sms_(apply_pending|confirm)$/.test(request.path));
+  try {
+    await login(page);
+    await page.getByText("12 条短信待确认", { exact: true }).waitFor();
+    assert.equal(backend.requests.filter(request => request.path.endsWith("/moneytrail_sms_preview_pending")).length, 0);
+    const goConfirm = page.getByRole("button", { name: "去确认", exact: true });
+    await goConfirm.click();
+    const batchButton = page.getByRole("button", { name: "批量核对 8 笔", exact: true });
+    await batchButton.waitFor();
+    const firstReceipt = page.locator(".sms-message.pending").first();
+    const [batchBox, receiptBox] = await Promise.all([batchButton.boundingBox(), firstReceipt.boundingBox()]);
+    assert(batchBox && receiptBox && batchBox.y < receiptBox.y, "batch review is above individual receipts");
+    const dialog = page.getByRole("dialog", { name: "批量核对", exact: true });
+    const confirm = (count) => dialog.getByRole("button", { name: `确认入账 ${count} 笔`, exact: true });
+
+    await batchButton.click();
+    await confirm(8).waitFor();
+    assert.equal(pendingWrites().length, 0, "opening batch review must not write any receipts");
+    assert.deepEqual(backend.ledgers.get(OWNER).data.transactions, [manual]);
+    assert.equal(await dialog.locator(".sms-batch-group").count(), 3, "the same merchant can have separate expense subcategories");
+    for (const merchant of ["财付通-群收款", "本人账户互转", "未分类商户"]) {
+      assert.equal(await dialog.getByText(merchant, { exact: true }).count(), 0, `${merchant} must remain outside the batch`);
+    }
+    assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1), "320px batch dialog must fit without horizontal scrolling");
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(pendingWrites().length, 0, "closing batch review must not write any receipts");
+
+    await batchButton.click();
+    const coffeeName = "选择整组 街角咖啡店 · 食品酒水 · 咖啡奶茶";
+    const coffee = dialog.getByRole("checkbox", { name: coffeeName, exact: true });
+    const groceries = dialog.getByRole("checkbox", { name: "选择整组 街角咖啡店 · 食品酒水 · 食品采购", exact: true });
+    const taxi = dialog.getByRole("checkbox", { name: "选择整组 滴滴打车 · 交通出行 · 打车", exact: true });
+    for (const checkbox of [coffee, groceries, taxi]) {
+      assert(await checkbox.isChecked());
+      await checkbox.uncheck();
+    }
+    assert(await confirm(0).isDisabled(), "an empty selection must not be submitted");
+    await coffee.check();
+    await taxi.check();
+    const coffeeGroup = dialog.locator(".sms-batch-group").filter({ has: page.getByRole("checkbox", { name: coffeeName, exact: true }) });
+    await coffeeGroup.getByText("查看明细", { exact: true }).click();
+    const coffeeRows = coffeeGroup.locator(".sms-batch-items").getByRole("checkbox");
+    assert.equal(await coffeeRows.count(), 4);
+    await coffeeGroup.getByRole("checkbox", { name: /13\.00/ }).uncheck();
+    assert(await coffee.evaluate(input => input.indeterminate || input.getAttribute("aria-checked") === "mixed"));
+    assert.equal(pendingWrites().length, 0);
+
+    await confirm(5).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.getByText("已入账 5 笔，剩余 7 条待确认。", { exact: true }).waitFor();
+    await page.getByText("共 7 条待确认短信", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "批量核对 3 笔", exact: true }).waitFor();
+    assert.equal(await page.locator(".sms-message.pending").count(), 7);
+    assert.equal(pendingWrites().length, 1);
+    const [request] = pendingWrites();
+    assert(request.path.endsWith("/moneytrail_sms_apply_pending"));
+    const selectedIds = [eligibleIds[0], eligibleIds[2], eligibleIds[3], eligibleIds[6], eligibleIds[7]];
+    assert.deepEqual(request.body.p_items.map(item => item.id).sort(), [...selectedIds].sort());
+    const book = backend.ledgers.get(OWNER).data;
+    assert.deepEqual(book.transactions[0], manual);
+    assert.equal(book.transactions.length, 6);
+    assert.equal(book.budgetCents, 900000);
+    assert.deepEqual(book.billCheckedMonths, ["2026-09"]);
+    assert.deepEqual(book.transactions.slice(1).map(item => item.sourceRef).sort(), selectedIds.map(id => `sms-${id}`).sort());
+    for (const item of backend.inboxes.get(OWNER)) {
+      assert.equal(item.status, selectedIds.includes(item.id) ? "recorded" : "pending");
+      if (item.status === "recorded") assert.equal(item.raw_text, null);
+    }
+    await page.getByRole("button", { name: "返回总览", exact: true }).click();
+    await page.getByText("7 条短信待确认", { exact: true }).waitFor();
+    assert.equal(await page.locator(".hero-amount").innerText(), "¥143.00");
+    await noOverflow(page, "320px overview after applying batch");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(backend.routeErrors, []);
+    passed("320px pending batch preview separates category groups, preserves unselected receipts, and applies only the confirmed subset once");
+
+    await goConfirm.click();
+    await page.getByRole("button", { name: "批量核对 3 笔", exact: true }).click();
+    await confirm(3).waitFor();
+    const otherDeviceIds = eligibleIds.filter(id => !selectedIds.includes(id));
+    for (const item of backend.inboxes.get(OWNER).filter(item => otherDeviceIds.includes(item.id))) {
+      backend.recordPendingReceipt(OWNER, item);
+    }
+    const externallyUpdatedBook = clone(backend.ledgers.get(OWNER));
+    await confirm(3).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.getByText("已入账 0 笔，剩余 4 条待确认。", { exact: true }).waitFor();
+    await page.getByText("共 4 条待确认短信", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /^批量核对/ }).count(), 0);
+    assert.equal(pendingWrites().length, 2);
+    assert.deepEqual(backend.ledgers.get(OWNER), externallyUpdatedBook, "already-recorded receipts must not produce a second ledger update");
+    await page.getByRole("button", { name: "返回总览", exact: true }).click();
+    await page.getByText("4 条短信待确认", { exact: true }).waitFor();
+    assert.equal(await page.locator(".hero-amount").innerText(), "¥189.00", "an idempotent apply still refreshes entries from the other device");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(backend.routeErrors, []);
+    passed("already-recorded batch returns zero, refreshes the ledger and counts, and adds no duplicate transactions");
   } finally { await context.close(); }
 }
 
@@ -1016,13 +1149,19 @@ async function ledgerRefreshFailureWorkflow(browser, batch = false) {
   try {
     await ready(server, () => output);
     browser = await chromium.launch({ headless: true, ...(process.env.MONEYTRAIL_CHROMIUM_PATH ? { executablePath: process.env.MONEYTRAIL_CHROMIUM_PATH } : {}), args: ["--no-sandbox"] });
-    for (const width of [320, 393, 1440]) await incomeWorkflow(browser, width);
-    await refundLinkWorkflow(browser);
-    if (process.env.MONEYTRAIL_SMS_SMOKE_SUITE !== "income") {
-      await overviewPendingSmsWorkflow(browser);
-      await receiptReviewWorkflow(browser);
-      await iphonePreferencesWorkflow(browser);
-      await automaticLedgerRefreshWorkflow(browser); await monthRolloverWorkflow(browser); await ledgerRefreshFailureWorkflow(browser); await ledgerRefreshFailureWorkflow(browser, true); await entryWorkflow(browser); await ownerWorkflow(browser); await missingMigrationWorkflow(browser); await accountSwitchWorkflow(browser); await mobileWorkflow(browser); await reprocessWorkflow(browser); await groupedBalanceReprocessWorkflow(browser); await missingReprocessWorkflow(browser); await reprocessLayoutWorkflow(browser);
+    const suite = process.env.MONEYTRAIL_SMS_SMOKE_SUITE;
+    if (suite === "batch-review") {
+      await overviewPendingBatchWorkflow(browser);
+    } else {
+      for (const width of [320, 393, 1440]) await incomeWorkflow(browser, width);
+      await refundLinkWorkflow(browser);
+      if (suite !== "income") {
+        await overviewPendingSmsWorkflow(browser);
+        await overviewPendingBatchWorkflow(browser);
+        await receiptReviewWorkflow(browser);
+        await iphonePreferencesWorkflow(browser);
+        await automaticLedgerRefreshWorkflow(browser); await monthRolloverWorkflow(browser); await ledgerRefreshFailureWorkflow(browser); await ledgerRefreshFailureWorkflow(browser, true); await entryWorkflow(browser); await ownerWorkflow(browser); await missingMigrationWorkflow(browser); await accountSwitchWorkflow(browser); await mobileWorkflow(browser); await reprocessWorkflow(browser); await groupedBalanceReprocessWorkflow(browser); await missingReprocessWorkflow(browser); await reprocessLayoutWorkflow(browser);
+      }
     }
     process.stdout.write(`\n${checks} SMS browser checks passed using intercepted service fixtures. Live SMS forwarding and iOS execution still require phone verification.\n`);
   } catch (error) { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; }
