@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { formatMoney, summarize, type Transaction } from "../lib/ledger";
+import { formatMoney, type Transaction } from "../lib/ledger";
 import { setAnnualBudget } from "../lib/reviewBudget";
-import { AnnualBudgetEditor, MonthlyReview, MonthlyReviewSummary, NextMonthBudgetEditor } from "./MonthlyReview";
+import { AnnualBudgetEditor, MonthlyReview, NextMonthBudgetEditor } from "./MonthlyReview";
 
 const transactions: Transaction[] = [{
   id: "coffee",
@@ -23,48 +23,6 @@ const editor = {
   onSave: () => true,
   onClose: () => {},
 };
-
-describe("overview review summary", () => {
-  function render(items: Transaction[]) {
-    return renderToStaticMarkup(<MonthlyReviewSummary
-      month={editor.month}
-      today={editor.today}
-      stats={summarize(items, editor.month, 0)}
-      onOpen={() => {}}
-    />);
-  }
-
-  it("shows current spending and the unclassified share without a budget or last month's data", () => {
-    const html = render([
-      { ...transactions[0], id: "unknown", category: "待分类", amountCents: 3_500 },
-      { ...transactions[0], id: "housing", category: "居住与家用", amountCents: 3_200 },
-      { ...transactions[0], id: "food", category: "食品酒水", amountCents: 3_000 },
-      { ...transactions[0], id: "transport", category: "交通出行", amountCents: 2_900 },
-      { ...transactions[0], id: "leisure", category: "休闲娱乐", amountCents: 400 },
-    ]);
-    expect(html).toMatch(/^<button\b/);
-    expect(html).toContain("2026 年 11 月 · 进行中");
-    expect(html).toContain(`已分类支出最多：居住与家用 ${formatMoney(3_200)}`);
-    expect(html).toContain(`待分类：${formatMoney(3_500)}（占本月净支出约 27%）`);
-  });
-
-  it("shows a zero amount and no share when the month has no spending", () => {
-    const html = render([]);
-    expect(html).toContain("本月暂无已分类支出");
-    expect(html).toContain(`待分类：${formatMoney(0)}`);
-    expect(html).not.toContain("%");
-  });
-
-  it("shows the unclassified amount without a misleading share when refunds make it exceed net spending", () => {
-    const html = render([
-      { ...transactions[0], id: "unknown", category: "待分类", amountCents: 3_500 },
-      { ...transactions[0], id: "refund", category: "食品酒水", kind: "refund", amountCents: 500 },
-    ]);
-    expect(html).toContain("本月暂无已分类支出");
-    expect(html).toContain(`待分类：${formatMoney(3_500)}`);
-    expect(html).not.toContain("%");
-  });
-});
 
 describe("monthly review and budgets", () => {
   it("compares equal dates in an open month and only includes transactions through today", () => {
@@ -117,6 +75,31 @@ describe("monthly review and budgets", () => {
     const render = (checkedMonths: string[]) => renderToStaticMarkup(<MonthlyReview {...editor} month="2026-10" transactions={items} checkedMonths={checkedMonths} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
     expect(render([])).toContain("上月暂无账单");
     expect(render(["2026-09"])).toContain(`data-direction="up">${formatMoney(1800)}`);
+  });
+
+  it("keeps income and signed differences available in a collapsed disclosure", () => {
+    const items: Transaction[] = [
+      ...transactions,
+      { ...transactions[0], id: "prior", date: "2026-10-12T12:00", amountCents: 1200 },
+      { ...transactions[0], id: "income", kind: "income", category: "其他", subcategory: "工资", amountCents: 8000 },
+    ];
+    const html = renderToStaticMarkup(<MonthlyReview {...editor} transactions={items} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
+    expect(html).toContain('<details class="review-income-details"><summary class="review-disclosure">收入与收支对比</summary>');
+    expect(html).toContain(`<dt>已记录收入</dt><dd>${formatMoney(8000)}`);
+    expect(html).toContain(`<dt>净支出较上月同期</dt><dd>+${formatMoney(600)}`);
+    expect(html).toContain(`<dt>结余较上月同期</dt><dd>+${formatMoney(7400)}`);
+    expect(html).not.toContain("review-totals");
+  });
+
+  it("shows default primary groups even when only a custom subcategory has a budget", () => {
+    const budgets = setAnnualBudget([], { category: "交通出行", subcategory: "定制出行" }, "2026-01", 12_000);
+    const html = renderToStaticMarkup(<MonthlyReview {...editor} budgets={budgets} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
+    expect(html).toContain("食品酒水</button>");
+    expect(html).toContain("交通出行</button>");
+    expect(html).not.toContain("堂食聚餐</button>");
+    expect(html).not.toContain("定制出行</button>");
+    expect(html).not.toContain("<dt>月参考</dt>");
+    expect(html).not.toContain("<dt>月剩余</dt>");
   });
 
   it("keeps prior category details available for a finished month with no records of its own", () => {

@@ -19,7 +19,8 @@ import { clearLocalBackupMetadata } from "./lib/backupMetadata";
 
 const AdminPanel = lazy(() => import("./components/AdminPanel"));
 const SmsAutomationPanel = lazy(() => import("./components/SmsAutomationPanel"));
-type AccountView = "ledger" | "admin" | "sms" | "sms-pending";
+type SmsView = "sms" | "sms-pending" | "sms-setup";
+type AccountView = "ledger" | "admin" | SmsView;
 type AdminAccessState = { key: string; status: "loading" | "allowed" | "denied" | "unavailable" | "error"; message?: string };
 
 function readAccountView(): AccountView {
@@ -27,8 +28,8 @@ function readAccountView(): AccountView {
   return view === "admin" || isSmsView(view) ? view : "ledger";
 }
 
-function isSmsView(view: string | null): view is "sms" | "sms-pending" {
-  return view === "sms" || view === "sms-pending";
+function isSmsView(view: string | null): view is SmsView {
+  return view === "sms" || view === "sms-pending" || view === "sms-setup";
 }
 
 function useAdminAccess(client: SupabaseClient, session: Session, view: AccountView) {
@@ -164,8 +165,9 @@ function ConfiguredApplication({ onUseLocal }: { onUseLocal: () => void }) {
 
 function LocalApplication({ onConnect }: { onConnect?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const label = onConnect ? "连接账户" : "账户服务";
   return <>
-    <App accountControls={<button className="button secondary small" onClick={onConnect ?? (() => dialog.current?.showModal())}><UserRound size={16} />{onConnect ? "连接账户" : "账户服务"}</button>} />
+    <App accountControls={<button className="button secondary small account-control" aria-label={label} onClick={onConnect ?? (() => dialog.current?.showModal())}><UserRound size={16} aria-hidden="true" /><span>{label}</span></button>} />
     <dialog className="account-dialog" ref={dialog} aria-labelledby="configuration-title">
       <div className="account-dialog-header"><h2 id="configuration-title">独立账户尚未接通</h2><button className="icon-button" aria-label="关闭" onClick={() => dialog.current?.close()}><X size={18} /></button></div>
       <div className="account-dialog-body"><p>{getCloudConfigError()}</p><p>当前仍是本机账本，账目不会上传。接入账号服务后，你可以登录自己的账户，并确认是否迁移已有账目。</p><p>换设备前，请在设置中导出完整备份。</p></div>
@@ -340,13 +342,13 @@ function CloudLedger({ client, projectUrl, session, store, view, onView }: { cli
   </>;
   const panel = <section className="setting-card account-panel"><div className="setting-heading"><Cloud size={23} /><h2>账户与云端同步</h2></div><p className="account-email">{accountName}</p><SyncBadge state={state} /><p>{state.message}</p><button className="button secondary" onClick={() => dialog.current?.showModal()}>管理账户与同步</button></section>;
   const ledger = state.ready || state.recoveryError
-    ? <App key={bookEpoch} store={store} cloudMode cloudProjectUrl={projectUrl} syncNotice={syncNotice} merchantRules={merchantRules.rules} merchantRulesLoading={merchantRules.loading} merchantRulesNotice={merchantRules.error && <div className="notice warning" role="status"><span>个人商户规则暂时无法读取，识别结果请重新核对。{merchantRules.error}</span><button className="button secondary small" onClick={merchantRules.retry}>重试个人规则</button></div>} accountControls={controls} accountPanel={panel} onSmsAutomation={() => onView("sms")} pendingSmsCount={smsOverview?.pending_count} onPendingSms={hasPendingSmsEntry ? () => onView("sms-pending") : undefined} />
+    ? <App key={bookEpoch} store={store} cloudMode cloudProjectUrl={projectUrl} syncNotice={syncNotice} merchantRules={merchantRules.rules} merchantRulesLoading={merchantRules.loading} merchantRulesNotice={merchantRules.error && <div className="notice warning" role="status"><span>个人商户规则暂时无法读取，识别结果请重新核对。{merchantRules.error}</span><button className="button secondary small" onClick={merchantRules.retry}>重试个人规则</button></div>} accountControls={controls} accountPanel={panel} onSmsAutomation={() => onView("sms-setup")} pendingSmsCount={smsOverview?.pending_count} onPendingSms={hasPendingSmsEntry ? () => onView("sms-pending") : undefined} />
     : <main className="account-loading"><RefreshCw className={state.phase === "syncing" ? "auth-spinning" : ""} /><h1>正在读取你的账户账本</h1><p>{state.message}</p><p>首次读取需要联网。连接失败时不会创建空账本覆盖已有记录。</p><div className="account-actions"><button className="button secondary" disabled={state.phase === "syncing"} onClick={() => { void store.retry(); }}>重新连接</button><button className="button ghost" onClick={() => location.reload()}>重新打开应用</button>{controls}</div></main>;
   return <>
     {leaving ? <main className="account-empty"><LogOut /><h1>正在退出账户</h1><p role="status">{notice || "正在移除本机账户副本并结束登录。"}</p>{!busy && <button className="button secondary" onClick={() => void signOut()}>重试退出</button>}</main> : <>
       <div hidden={view !== "ledger"}>{ledger}</div>
       {isSmsView(view) && <Suspense fallback={<main className="account-loading"><RefreshCw className="auth-spinning" /><h1>{view === "sms-pending" ? "正在打开待确认短信" : "正在打开短信自动记账"}</h1></main>}>
-        <SmsAutomationPanel key={view} pendingOnly={view === "sms-pending"} client={client} userId={session.user.id} projectUrl={projectUrl} store={store} onRulesChanged={merchantRules.retry} onBack={() => onView("ledger")} />
+        <SmsAutomationPanel key={view} pendingOnly={view === "sms-pending"} initialSection={view === "sms-setup" ? "setup" : undefined} client={client} userId={session.user.id} projectUrl={projectUrl} store={store} onRulesChanged={merchantRules.retry} onBack={() => onView("ledger")} />
       </Suspense>}
       {view === "admin" && notice && <div className="account-panel" role="alert">{notice}</div>}
       {view === "admin" && (adminAccess.status === "allowed"

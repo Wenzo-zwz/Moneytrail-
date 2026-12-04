@@ -200,6 +200,16 @@ async function openSms(page) {
   await dialog.getByRole("button", { name: "短信自动记账", exact: true }).click();
 }
 
+async function openClassification(page) {
+  const summary = page.locator("summary").filter({ hasText: "分类与历史整理" });
+  if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+}
+
+async function openEditorDetails(editor) {
+  const summary = editor.getByText("更多信息", { exact: true });
+  if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+}
+
 async function fillCustomDetail(scope, value) {
   await scope.getByLabel("二级分类（可选）", { exact: true }).selectOption({ label: "自定义…" });
   await scope.getByLabel("自定义二级分类", { exact: true }).fill(value);
@@ -216,6 +226,7 @@ async function merchantMemoryWorkflow(browser) {
     await editor.getByLabel("商户 / 对方", { exact: true }).fill("巷口体验馆(城东店)");
     assert.equal(await editor.getByLabel("以后这家都这样分类").count(), 0, "typing a merchant does not teach a category");
     await editor.getByLabel("一级分类", { exact: true }).selectOption("休闲娱乐");
+    await openEditorDetails(editor);
     await fillCustomDetail(editor, "桌游聚会");
     assert.equal(await editor.getByLabel("以后这家都这样分类").isChecked(), true);
     await editor.getByRole("button", { name: "确认保存", exact: true }).click();
@@ -244,11 +255,12 @@ async function merchantMemoryWorkflow(browser) {
     await editor.getByLabel("商户 / 对方", { exact: true }).fill("财付通-巷口体验馆（城东店）");
     await editor.getByLabel("商户 / 对方", { exact: true }).blur();
     assert.equal(await editor.getByLabel("一级分类", { exact: true }).inputValue(), "休闲娱乐", "new manual transaction reuses a personal rule");
+    await openEditorDetails(editor);
     assert.equal(await editor.getByLabel("自定义二级分类", { exact: true }).inputValue(), "桌游聚会");
     await editor.getByLabel("商户 / 对方", { exact: true }).fill("巷口体验馆(城西店)");
     await editor.getByLabel("商户 / 对方", { exact: true }).blur();
     assert.equal(await editor.getByLabel("一级分类", { exact: true }).inputValue(), "待分类", "another branch does not retain the prior automatic classification");
-    assert.equal(await editor.getByLabel("二级分类（可选）", { exact: true }).isDisabled(), true);
+    assert.equal(await editor.getByLabel("二级分类（可选）", { exact: true }).count(), 0);
     await editor.getByLabel("一级分类", { exact: true }).selectOption("居住与家用");
     await fillCustomDetail(editor, "礼品");
     await editor.getByLabel("商户 / 对方", { exact: true }).fill("财付通-巷口体验馆（城东店）");
@@ -268,6 +280,7 @@ async function merchantMemoryWorkflow(browser) {
     editor = page.getByRole("dialog", { name: "核对这笔记录", exact: true });
     await editor.getByLabel("商户 / 对方", { exact: true }).fill("巷口体验馆(城南店)");
     await editor.getByLabel("一级分类", { exact: true }).selectOption("居住与家用");
+    await openEditorDetails(editor);
     await editor.getByLabel("二级分类（可选）", { exact: true }).selectOption("日用品");
     assert.equal(await editor.getByLabel("以后这家都这样分类").count(), 0, "renaming a group cannot make it learnable");
     await editor.getByRole("button", { name: "取消", exact: true }).click();
@@ -279,6 +292,7 @@ async function merchantMemoryWorkflow(browser) {
       await card.getByRole("button", { name: "修改信息", exact: true }).click();
       editor = page.getByRole("dialog", { name: "核对这笔记录", exact: true });
       await editor.getByLabel("一级分类", { exact: true }).selectOption("休闲娱乐");
+      await openEditorDetails(editor);
       await fillCustomDetail(editor, "桌游聚会");
       assert.equal(await editor.getByLabel("以后这家都这样分类").isChecked(), true);
       await editor.getByRole("button", { name: "确认保存", exact: true }).click();
@@ -367,10 +381,12 @@ async function cancelPendingMemoryWorkflow(browser) {
     await editor.getByLabel("金额（元）", { exact: true }).fill("18.00");
     await editor.getByLabel("商户 / 对方", { exact: true }).fill("待同步体验馆");
     await editor.getByLabel("一级分类", { exact: true }).selectOption("休闲娱乐");
+    await openEditorDetails(editor);
     await fillCustomDetail(editor, "公司活动");
     await editor.getByRole("button", { name: "确认保存", exact: true }).click();
     await until(() => backend.requests.some(request => request.path.endsWith("save_moneytrail_ledger_with_rules")), "failed memory push");
     await openSms(page);
+    await openClassification(page);
     await page.locator(".sms-rule-editor summary").click();
     await page.getByRole("button", { name: "读取个人规则", exact: true }).click();
     await page.getByRole("button", { name: "删除规则", exact: true }).waitFor();
@@ -395,7 +411,8 @@ async function workflow(browser, width) {
   backend.ledgers.get(OWNER).data.transactions.push({ ...manual, id: "uncategorized", merchant: "滴滴打车", category: "待分类" });
   const { page, context, errors } = await fixture(browser, backend, { width });
   try {
-    await login(page); await page.getByRole("button", { name: "预览待确认短信", exact: true }).waitFor();
+    await login(page);
+    await openClassification(page);
     const before = clone(backend.ledgers.get(OWNER).data);
     await page.getByRole("button", { name: "预览待确认短信", exact: true }).click();
     await until(async () => { const text = await page.locator(".sms-classification").innerText(); if (text.includes("待确认预览")) return true; const notice = await page.locator(".sms-notice").innerText(); if (notice) throw new Error(notice); return false; }, "pending preview");
@@ -448,13 +465,16 @@ async function lateAccountWorkflow(browser) {
   const backend = mockBackend({ ordinaryPending: true }); backend.controls.delayPreview = 1500;
   const { page, context, errors } = await fixture(browser, backend, { width: 390 });
   try {
-    await login(page); await page.getByRole("button", { name: "预览待确认短信", exact: true }).click();
+    await login(page);
+    await openClassification(page);
+    await page.getByRole("button", { name: "预览待确认短信", exact: true }).click();
     await page.getByRole("button", { name: "返回账本", exact: true }).click();
     await page.getByRole("button", { name: "我的账户", exact: true }).click();
     await page.getByRole("dialog", { name: "我的账户", exact: true }).getByRole("button", { name: "退出登录并清除本机副本", exact: true }).click();
     await page.getByRole("button", { name: "登录我的账本", exact: true }).waitFor();
     await login(page, "member@example.test"); await page.locator(".hero-amount").waitFor();
-    await openSms(page); await page.getByRole("heading", { name: "短信自动记账", exact: true }).waitFor();
+    await openSms(page);
+    await openClassification(page);
     await page.waitForTimeout(1700);
     assert.equal(await page.getByText(/待确认预览：/).count(), 0);
     assert.equal(await page.getByText("财付通-群收款", { exact: true }).count(), 0);
@@ -469,7 +489,9 @@ async function failureWorkflow(browser) {
   backend.ledgers.get(OWNER).data.transactions.push({ ...manual, id: "uncategorized", merchant: "滴滴打车", category: "待分类" });
   const { page, context, errors } = await fixture(browser, backend, { width: 390 });
   try {
-    await login(page); await page.getByRole("button", { name: "预览账本待分类", exact: true }).click();
+    await login(page);
+    await openClassification(page);
+    await page.getByRole("button", { name: "预览账本待分类", exact: true }).click();
     await page.locator(".sms-rule-editor summary").click();
     await page.locator(".sms-rule-editor").getByText(/自动入账规则尚未升级/).waitFor();
     await page.getByText("财付通-群收款", { exact: true }).first().waitFor();

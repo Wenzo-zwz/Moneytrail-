@@ -290,6 +290,10 @@ async function openSms(page) {
   const dialog = page.getByRole("dialog", { name: "我的账户", exact: true });
   await dialog.getByRole("button", { name: "短信自动记账", exact: true }).click();
 }
+async function openSmsDisclosure(page, name) {
+  const summary = page.locator("summary").filter({ hasText: new RegExp(`^${name}`) });
+  if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+}
 
 async function overviewPendingSmsWorkflow(browser) {
   const backend = mockBackend();
@@ -407,10 +411,14 @@ async function receiptReviewWorkflow(browser) {
     assert.equal(backend.requests.filter(request => request.path.includes("moneytrail_sms_") && !/\/(?:moneytrail_sms_config|moneytrail_sms_category_rules)$/.test(request.path)).length, 0, "the reminder must not read an unopened inbox");
     await noOverflow(page, "weekly SMS reminder at 320px");
     await reminder.getByRole("button", { name: "查看接收核对", exact: true }).click();
-    const summary = page.getByRole("region", { name: "近7天已接收短信", exact: true });
-    await summary.getByText("统计暂不可用。短信收件箱仍可照常使用。", { exact: true }).waitFor();
     const group = page.locator(".sms-message").filter({ hasText: "财付通-群收款" });
     await group.waitFor();
+    const receipt = await group.boundingBox();
+    assert(receipt && receipt.y >= 0 && receipt.y < 852, "the initial mobile history shows the receipt before diagnostics");
+    assert(!backend.requests.some(request => request.path.endsWith("moneytrail_sms_activity_summary")), "history reads diagnostics only after explicit expansion");
+    await openSmsDisclosure(page, "接收诊断");
+    const summary = page.getByRole("region", { name: "近7天已接收短信", exact: true });
+    await summary.getByText("统计暂不可用。短信收件箱仍可照常使用。", { exact: true }).waitFor();
     assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 1);
     backend.summaryRead.fail = false;
     await summary.getByRole("button", { name: "重试统计", exact: true }).click();
@@ -435,16 +443,19 @@ async function ownerWorkflow(browser) {
   try {
     await login(page); await page.locator(".hero-amount").waitFor();
     assert.equal(backend.requests.filter(request => request.path.includes("moneytrail_sms_") && !/\/(?:moneytrail_sms_config|moneytrail_sms_category_rules)$/.test(request.path)).length, 0, "personal ledger must not fetch sensitive SMS inbox before it is opened");
-    await page.locator(".page-header").getByRole("button", { name: "短信自动记账", exact: true }).click();
+    await openSms(page);
     await page.getByRole("heading", { name: "短信自动记账", exact: true }).waitFor();
     await page.getByText("财付通-群收款", { exact: true }).first().waitFor();
     assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 1, "a pending group collection is not part of spending until confirmed");
     passed("SMS inbox opens only on request and group collection remains outside the ledger until review");
 
+    await openSmsDisclosure(page, "接收与记录");
     await page.getByRole("button", { name: "同意转发并启用", exact: true }).click();
     await until(() => backend.secrets.length === 1, "token creation");
     assert.equal(backend.configs.get(OWNER).mode, "auto");
-    await page.getByRole("dialog", { name: "接入令牌，仅显示这一次", exact: true }).waitFor();
+    const tokenDialog = page.getByRole("dialog", { name: "接入令牌，仅显示这一次", exact: true });
+    await tokenDialog.waitFor();
+    assert.equal(await tokenDialog.getByRole("link").count(), 0, "the one-time token dialog does not offer a second installer");
     await page.getByRole("button", { name: "显示令牌", exact: true }).click();
     await page.getByText(backend.secrets[0], { exact: true }).waitFor();
     await noSecretStorage(page, backend); await noOverflow(page, "desktop SMS panel");
@@ -458,6 +469,7 @@ async function ownerWorkflow(browser) {
     assert.equal(backend.secrets.length, 1, "merely reopening must not silently rotate the token");
     passed("leaving the page clears the one-time token without rotating it on reopen");
 
+    await openSmsDisclosure(page, "接收与记录");
     assert.equal(await page.getByRole("radio", { name: /在 iPhone 确认/ }).count(), 0, "legacy service exposes only supported recording modes");
     await page.getByRole("radio", { name: /到收件箱确认/ }).check();
     await page.getByRole("button", { name: "保存记录方式", exact: true }).click();
@@ -508,7 +520,8 @@ async function ownerWorkflow(browser) {
     await until(async () => (await page.locator(".hero-amount").innerText()).includes("100.90"), "server-added automatic transaction refresh");
     passed("refreshing SMS also refreshes an automatically appended cloud transaction in the personal ledger");
     await openSms(page);
-    await page.getByRole("button", { name: "更换接入令牌", exact: true }).waitFor();
+    await openSmsDisclosure(page, "接收与记录");
+    await openSmsDisclosure(page, "管理接入");
 
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "更换接入令牌", exact: true }).click();
@@ -516,6 +529,10 @@ async function ownerWorkflow(browser) {
     await page.getByRole("dialog", { name: "接入令牌，仅显示这一次", exact: true }).waitFor();
     await noSecretStorage(page, backend);
     await page.getByRole("button", { name: "我已保存", exact: true }).click();
+    await openSmsDisclosure(page, "管理接入");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.getByRole("button", { name: "停用接入", exact: true }).click();
+    assert.equal(backend.configs.get(OWNER).enabled, true, "canceling stop preserves existing intake");
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "停用接入", exact: true }).click();
     await until(() => !backend.configs.get(OWNER).enabled, "token revocation");
@@ -530,6 +547,7 @@ async function iphonePreferencesWorkflow(browser) {
   const { page, context, errors } = await fixture(browser, backend, { width: 393 });
   try {
     await login(page);
+    await openSmsDisclosure(page, "接收与记录");
     const auto = page.getByRole("radio", { name: /自动记录明确消费/ });
     const iphone = page.getByRole("radio", { name: /在 iPhone 确认/ });
     const primary = page.getByRole("radio", { name: "只确认一级", exact: true });
@@ -559,6 +577,7 @@ async function iphonePreferencesWorkflow(browser) {
     const preferenceReadCount = () => backend.requests.filter(request => request.path.endsWith("moneytrail_sms_beta_get_preferences")).length;
     const readsBeforeReload = preferenceReadCount();
     await page.reload();
+    await openSmsDisclosure(page, "接收与记录");
     await secondary.waitFor();
     assert(preferenceReadCount() > readsBeforeReload);
     assert(await iphone.isChecked());
@@ -576,6 +595,7 @@ async function iphonePreferencesWorkflow(browser) {
     const saveRule = editor.getByRole("button", { name: "保存商户规则", exact: true });
     const editRule = editor.getByRole("button", { name: "编辑规则", exact: true });
     const ruleWrites = () => backend.requests.filter(request => request.path.endsWith("moneytrail_sms_beta_set_rule"));
+    await openSmsDisclosure(page, "分类与历史整理");
     await editor.locator("summary").click();
     await editor.getByLabel("具体商户", { exact: true }).fill("巷口咖啡");
     await editor.getByRole("combobox", { name: /^分类/ }).selectOption("食品酒水");
@@ -594,6 +614,7 @@ async function iphonePreferencesWorkflow(browser) {
     assert.deepEqual(ruleWrites().at(-1).body, { ...rule, p_auto_record: true });
 
     await page.reload();
+    await openSmsDisclosure(page, "分类与历史整理");
     await editor.locator("summary").click();
     await editor.getByRole("button", { name: "读取个人规则", exact: true }).click();
     await editor.getByText("iPhone 直接入账", { exact: true }).waitFor();
@@ -621,9 +642,12 @@ async function entryWorkflow(browser) {
       if (width === 393) await page.screenshot({ path: path.join(ARTIFACTS, "mobile-settings-entry-393.png"), animations: "disabled" });
       await entry.click();
       await page.getByRole("heading", { name: "短信自动记账", exact: true }).waitFor();
-      assert.equal(new URL(page.url()).searchParams.get("view"), "sms");
+      assert.equal(new URL(page.url()).searchParams.get("view"), "sms-setup");
+      await page.getByRole("button", { name: "同意转发并启用", exact: true }).waitFor();
+      await page.getByRole("button", { name: "查看收件箱", exact: true }).click();
+      assert.equal(await page.getByRole("region", { name: "短信收件箱", exact: true }).evaluate(element => document.activeElement === element), true);
       assert.deepEqual(errors, []); assert.deepEqual(backend.routeErrors, []);
-      passed(`${width}px settings show quick start first, keep SMS setup reachable and open the inbox`);
+      passed(`${width}px settings open SMS setup directly, with the inbox one supported action away`);
     } finally { await context.close(); }
   }
 }
@@ -641,7 +665,7 @@ async function missingMigrationWorkflow(browser) {
 async function accountSwitchWorkflow(browser) {
   const backend = mockBackend(); const { page, context, errors } = await fixture(browser, backend);
   try {
-    await login(page); await page.getByRole("button", { name: "同意转发并启用", exact: true }).click();
+    await login(page); await openSmsDisclosure(page, "接收与记录"); await page.getByRole("button", { name: "同意转发并启用", exact: true }).click();
     await until(() => backend.secrets.length === 1, "owner token creation before logout");
     await page.getByRole("button", { name: "我已保存", exact: true }).click();
     await page.getByRole("button", { name: "返回账本", exact: true }).click();
@@ -652,6 +676,7 @@ async function accountSwitchWorkflow(browser) {
     await login(page, "member@example.test"); await page.locator(".hero-amount").waitFor();
     await openSms(page);
     await until(() => backend.requests.some((request) => request.path.endsWith("moneytrail_sms_inbox") && request.id === MEMBER), "member-owned SMS inbox");
+    await openSmsDisclosure(page, "接收与记录");
     await page.getByRole("button", { name: "同意转发并启用", exact: true }).waitFor();
     assert.equal(await page.getByText("财付通-群收款", { exact: true }).count(), 0);
     assert.equal((await page.locator("body").innerText()).includes(RAW), false);
@@ -666,6 +691,7 @@ async function mobileWorkflow(browser) {
   try {
     await login(page); await page.getByText("财付通-群收款", { exact: true }).first().waitFor();
     await noOverflow(page, "393px SMS inbox");
+    await openSmsDisclosure(page, "接收与记录");
     await page.locator("summary").filter({ hasText: "iPhone 配置步骤" }).click();
     await page.locator(".sms-message").first().getByRole("button", { name: "核对并记录", exact: true }).click();
     await noOverflow(page, "393px expanded guide and review form");
@@ -684,7 +710,7 @@ async function mobileWorkflow(browser) {
 async function reprocessWorkflow(browser) {
   const backend = mockBackend({ ordinaryPending: true }); const { page, context, errors } = await fixture(browser, backend, { width: 393 });
   try {
-    await login(page); const preview = page.getByRole("button", { name: "预览待确认短信", exact: true });
+    await login(page); await openSmsDisclosure(page, "分类与历史整理"); const preview = page.getByRole("button", { name: "预览待确认短信", exact: true });
     const applyCount = () => backend.requests.filter(request => request.path.endsWith("moneytrail_sms_apply_pending")).length;
     await preview.click(); await page.getByText("待确认预览：可入账 4 笔，保留确认 2 笔").waitFor();
     assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 1);
@@ -713,6 +739,7 @@ async function groupedBalanceReprocessWorkflow(browser) {
   try {
     await login(page); const pharmacyId = "35000000-0000-4000-8000-000000000001";
     await page.getByText("暂不支持这条短信的格式，请手动核对后记账。", { exact: true }).waitFor(); assert.equal(backend.inboxes.get(OWNER).find(item => item.id === pharmacyId).draft, null);
+    await openSmsDisclosure(page, "分类与历史整理");
     await page.getByRole("button", { name: "预览待确认短信", exact: true }).click();
     const view = page.locator(".sms-classification-preview"); await view.getByText(/医疗/).waitFor(); assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 1);
     await page.getByRole("button", { name: "确认应用可入账记录", exact: true }).click();
@@ -731,7 +758,7 @@ async function groupedBalanceReprocessWorkflow(browser) {
 async function missingReprocessWorkflow(browser) {
   const backend = mockBackend({ ordinaryPending: true, missingReprocess: true }); const { page, context, errors } = await fixture(browser, backend);
   try {
-    await login(page); await page.getByRole("button", { name: "预览待确认短信", exact: true }).click(); await until(async () => /自动入账规则尚未升级/.test(await page.locator(".sms-notice").innerText()), "missing preview upgrade");
+    await login(page); await openSmsDisclosure(page, "分类与历史整理"); await page.getByRole("button", { name: "预览待确认短信", exact: true }).click(); await until(async () => /自动入账规则尚未升级/.test(await page.locator(".sms-notice").innerText()), "missing preview upgrade");
     assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 1); assert.equal(backend.inboxes.get(OWNER).filter(item => item.status === "pending").length, 6); assert.deepEqual(errors, []); assert.deepEqual(backend.routeErrors, []);
     passed("missing preview migration explains upgrade without changing pending receipts");
   } finally { await context.close(); }
@@ -739,7 +766,7 @@ async function missingReprocessWorkflow(browser) {
 async function reprocessLayoutWorkflow(browser) {
   const backend = mockBackend({ ordinaryPending: true }); const { page, context, errors } = await fixture(browser, backend, { width: 320 });
   try {
-    await login(page); await page.getByRole("button", { name: "预览待确认短信", exact: true }).click(); await page.getByText("待确认预览：可入账 4 笔，保留确认 2 笔").waitFor();
+    await login(page); await openSmsDisclosure(page, "分类与历史整理"); await page.getByRole("button", { name: "预览待确认短信", exact: true }).click(); await page.getByText("待确认预览：可入账 4 笔，保留确认 2 笔").waitFor();
     await noOverflow(page, "320px pending preview controls"); assert.equal(await page.getByRole("button", { name: "确认应用可入账记录", exact: true }).isEnabled(), true); assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 1);
     assert.deepEqual(errors, []); assert.deepEqual(backend.routeErrors, []); passed("320px preview fits without overflow or silently processing receipts");
   } finally { await context.close(); }
@@ -819,7 +846,7 @@ async function incomeWorkflow(browser, width) {
     assert.equal(await page.locator(".hero-amount").innerText(), "¥40.00", "income does not reduce consumption");
     assert.match(await page.locator(".budget-note").innerText(), /8,960\.00/, "income does not increase the consumption budget");
     const row = page.locator(".transaction-row").filter({ hasText: "合成工资样例" });
-    assert.match(await row.innerText(), /收入/);
+    assert.equal(await row.locator(".transaction-meta").innerText(), "10-22 14:50 · 工资");
     assert.equal(await row.locator(".transaction-amount").innerText(), "+¥18,000.00");
     await noOverflow(page, `${width}px confirmed income summary`);
     await page.screenshot({ path: path.join(ARTIFACTS, `income-summary-${width}.png`), animations: "disabled" });
@@ -953,6 +980,7 @@ async function ledgerRefreshFailureWorkflow(browser, batch = false) {
   try {
     await login(page);
     if (batch) {
+      await openSmsDisclosure(page, "分类与历史整理");
       await page.getByRole("button", { name: "预览待确认短信", exact: true }).click();
       await page.getByText("待确认预览：可入账 4 笔，保留确认 2 笔").waitFor();
       backend.ledgerRead.fail = true;

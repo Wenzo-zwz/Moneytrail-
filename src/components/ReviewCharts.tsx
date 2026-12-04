@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { EXPENSE_CATEGORIES } from "../lib/expenseCategories";
 import { formatMoney } from "../lib/ledger";
 import { MIN_TREND_MONTH, type SpendingSlice, type ReviewTrendRange, type TrendPoint } from "../lib/reviewSpending";
@@ -127,7 +127,7 @@ type TrendProps = {
   throughDate?: string;
 };
 
-function TrendFilters({ range, maxMonth, selectedCategory, categoryOptions, onSelectCategory, onRangeChange }: Omit<TrendProps, "points" | "onOpenMonth" | "throughDate">) {
+function TrendDateFilter({ range, maxMonth, onRangeChange }: Pick<TrendProps, "range" | "maxMonth" | "onRangeChange">) {
   const [draft, setDraft] = useState(range);
   const [error, setError] = useState("");
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -144,25 +144,19 @@ function TrendFilters({ range, maxMonth, selectedCategory, categoryOptions, onSe
     setError("");
     onRangeChange(draft);
   }
-  return <>
-    <label className="review-trend-category">
-      趋势分类
-      <select aria-label="趋势分类" value={selectedCategory ?? ""} onChange={event => onSelectCategory(event.target.value || null)}>
-        <option value="">全部</option>
-        {categoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
-      </select>
-    </label>
-    <form className="review-trend-dates" onSubmit={submit} noValidate>
-      <label>起始月份<input type="month" min={MIN_TREND_MONTH} max={maxMonth} value={draft.startMonth} onChange={event => { setDraft({ ...draft, startMonth: event.target.value }); setError(""); }} required /></label>
-      <label>结束月份<input type="month" min={MIN_TREND_MONTH} max={maxMonth} value={draft.endMonth} onChange={event => { setDraft({ ...draft, endMonth: event.target.value }); setError(""); }} required /></label>
-      <button type="submit" className="button secondary small">应用区间</button>
-      {error && <p role="alert" className="review-trend-error">{error}</p>}
-    </form>
-  </>;
+  return <form className="review-trend-dates" onSubmit={submit} noValidate>
+    <label>起始月份<input type="month" min={MIN_TREND_MONTH} max={maxMonth} value={draft.startMonth} onChange={event => { setDraft({ ...draft, startMonth: event.target.value }); setError(""); }} required /></label>
+    <label>结束月份<input type="month" min={MIN_TREND_MONTH} max={maxMonth} value={draft.endMonth} onChange={event => { setDraft({ ...draft, endMonth: event.target.value }); setError(""); }} required /></label>
+    <button type="submit" className="button secondary small">应用区间</button>
+    {error && <p role="alert" className="review-trend-error">{error}</p>}
+  </form>;
 }
 
 export function SpendingTrend({ points, range, maxMonth, selectedCategory, categoryOptions, onSelectCategory, onRangeChange, onOpenMonth, throughDate }: TrendProps) {
   const [pickedMonth, setPickedMonth] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersId = useId();
+  const filtersToggle = useRef<HTMLButtonElement>(null);
   const known = points.flatMap(point => point.amountCents === null ? [] : [{ ...point, amountCents: point.amountCents }]);
   const selected = known.find(point => point.month === pickedMonth);
   const lastPoint = known[known.length - 1];
@@ -182,17 +176,22 @@ export function SpendingTrend({ points, range, maxMonth, selectedCategory, categ
   const hitWidth = Math.min(44, plotWidth / segments);
 
   return <section className="review-chart review-trend" aria-label="支出趋势">
-    <h2 className="panel-title">支出趋势</h2>
-    <p className="panel-subtitle">按月净支出（元）</p>
-    <TrendFilters
-      key={`${range.startMonth} ${range.endMonth}`}
-      range={range}
-      maxMonth={maxMonth}
-      selectedCategory={selectedCategory}
-      categoryOptions={categoryOptions}
-      onSelectCategory={onSelectCategory}
-      onRangeChange={onRangeChange}
-    />
+    <div className="review-trend-heading">
+      <div><h2 className="panel-title">支出趋势</h2><p className="panel-subtitle">按月净支出（元）</p></div>
+      <button ref={filtersToggle} className="button ghost small" type="button" aria-expanded={filtersOpen} aria-controls={filtersId} onClick={() => setFiltersOpen(open => !open)}>筛选</button>
+    </div>
+    <div id={filtersId} className="review-trend-date-panel" hidden={!filtersOpen}>
+      <TrendDateFilter
+        key={`${range.startMonth} ${range.endMonth}`}
+        range={range}
+        maxMonth={maxMonth}
+        onRangeChange={next => {
+          onRangeChange(next);
+          setFiltersOpen(false);
+          filtersToggle.current?.focus();
+        }}
+      />
+    </div>
     {readout ? <>
       <svg className="review-trend-plot" viewBox="0 0 400 171" role="group" aria-label="按月净支出趋势图">
         {dollarTicks.map(cents => <g key={cents} aria-hidden="true">
@@ -243,5 +242,12 @@ export function SpendingTrend({ points, range, maxMonth, selectedCategory, categ
         {selected && onOpenMonth && <button type="button" className="button ghost small" onClick={() => onOpenMonth(selected.month)}>查看该月复盘</button>}
       </div>
     </> : <p className="review-chart-empty">所选区间暂无账目</p>}
+    <label className="review-trend-category">
+      趋势分类
+      <select aria-label="趋势分类" value={selectedCategory ?? ""} onChange={event => onSelectCategory(event.target.value || null)}>
+        <option value="">全部</option>
+        {categoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
+      </select>
+    </label>
   </section>;
 }

@@ -81,7 +81,7 @@ export default function SmsShortcutSetup({ projectUrl, config, busy, onRefresh, 
       </li>
       <li>
         <div className="sms-shortcut-step-heading"><span aria-hidden="true">4</span><h4>核对实际接收</h4></div>
-        {sms ? <p>新交易短信到达后，在上方「最近接收」与「短信收件箱」核对；需要时点收件箱的「刷新」。</p> : <>
+        {sms ? <p>新交易短信到达后，在「短信收件箱」核对最近接收和处理状态。需要时点收件箱的「刷新」。</p> : <>
           <div className="sms-shortcut-receipt"><span>服务器最近接收</span>{received && Number.isFinite(received.getTime()) ? <time dateTime={config.last_received_at!}>{receiptTime.format(received)}（北京时间）</time> : <strong>{config.last_received_at ? "接收时间暂不可用" : "尚未收到短信"}</strong>}</div>
           <button className="button secondary sms-shortcut-refresh" type="button" disabled={busy} onClick={onRefresh}>刷新接收状态</button>
           {!config.last_received_at && <p>尚无接收记录不代表手机设置有误，请等候符合条件的新短信。</p>}

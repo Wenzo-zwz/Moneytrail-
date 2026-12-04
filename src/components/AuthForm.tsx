@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, RefreshCw, ShieldCheck, UserRound } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, RefreshCw, ShieldCheck } from "lucide-react";
 
 type AuthMode = "login" | "register" | "forgot" | "recovery";
 
@@ -153,7 +153,7 @@ export default function AuthForm({
     }
   }
 
-  const title = mode === "register" ? "建立你的独立账本" : mode === "forgot" ? "找回你的账号" : mode === "recovery" ? "设置新的登录密码" : "回到你的消费轨迹";
+  const title = mode === "register" ? "创建账号" : mode === "forgot" ? "找回你的账号" : mode === "recovery" ? "设置新的登录密码" : "登录账本";
   const subtitle = mode === "register" ? "用邮箱建立账号，在不同设备之间接续记录。" : mode === "forgot" ? "我们会向你的邮箱发送密码重置链接。" : mode === "recovery" ? "请设置一个与你的其他账号不同的密码。" : "登录后查看当前账户的账目与预算。";
   const buttonLabel = mode === "register" ? "创建账号" : mode === "forgot" ? "发送重置邮件" : mode === "recovery" ? "更新密码" : "登录我的账本";
   const passwordVisible = mode !== "forgot" && !recoveryDone;
@@ -163,16 +163,11 @@ export default function AuthForm({
   return <main className="auth-shell">
     <section className="auth-story" aria-label="Moneytrail 独立账号账本">
       <div className="auth-brand"><div className="brand-mark"><svg viewBox="120 140 272 240" width="25" height="25" fill="none" aria-hidden="true"><path d="M150 334V178l106 114 106-114v156" stroke="currentColor" strokeWidth="27" strokeLinejoin="round" strokeLinecap="round" /></svg></div><div><strong>Moneytrail</strong><span>个人消费账本</span></div></div>
-      <div className="auth-story-copy"><p className="auth-eyebrow">ONE ACCOUNT. YOUR LEDGER.</p><h1>你的账户。<br />你的消费轨迹。</h1><p>让每一笔记录有自己的归属，<br />让生活的花销慢慢清晰。</p></div>
-      <div className="auth-material-card" aria-hidden="true"><div className="auth-card-rim" /><span>MONEYTRAIL</span><svg viewBox="120 140 272 240" fill="none"><path d="M150 334V178l106 114 106-114v156" stroke="currentColor" strokeWidth="16" strokeLinejoin="round" strokeLinecap="round" /></svg><div className="auth-card-foot"><span>PERSONAL LEDGER</span><LockKeyhole size={17} /></div></div>
-      <div className="auth-feature-list"><div><UserRound size={17} /><span>每个账户，独立记录</span></div><div><RefreshCw size={17} /><span>在不同设备继续记账</span></div><div><ShieldCheck size={17} /><span>本机账目经你确认后迁移</span></div></div>
-      <p className="auth-story-footer">MONEYTRAIL / KEEP YOUR MONEY IN VIEW</p>
     </section>
     <section className="auth-form-side" aria-labelledby={`${id}-title`}>
       <div className="auth-form-card">
         {mode === "forgot" && <button type="button" className="auth-back" disabled={busy} onClick={() => switchMode("login")}><ArrowLeft size={16} />返回登录</button>}
-        <span className="auth-form-kicker">{mode === "recovery" ? "ACCOUNT RECOVERY" : mode === "forgot" ? "RESET PASSWORD" : "YOUR PERSONAL ACCOUNT"}</span>
-        <h2 id={`${id}-title`}>{title}</h2><p className="auth-form-subtitle">{subtitle}</p>
+        <h1 id={`${id}-title`}>{title}</h1><p className="auth-form-subtitle">{subtitle}</p>
         {(mode === "login" || mode === "register") && <div className="auth-mode-switch" aria-label="账号操作"><button type="button" aria-pressed={mode === "login"} className={mode === "login" ? "active" : ""} disabled={busy} onClick={() => switchMode("login")}>登录</button><button type="button" aria-pressed={mode === "register"} className={mode === "register" ? "active" : ""} disabled={busy} onClick={() => switchMode("register")}>注册账号</button></div>}
         <form onSubmit={submit} className="auth-form" aria-busy={busy}>
           {mode !== "recovery" && <div className="auth-field"><label htmlFor={emailId}>邮箱</label><div className="auth-input-wrap"><Mail size={17} aria-hidden="true" /><input id={emailId} name="username" type="email" autoComplete={mode === "forgot" ? "email" : "username"} required maxLength={254} placeholder="you@example.com" value={email} disabled={disabled} onChange={event => setEmail(event.target.value)} spellCheck={false} autoCapitalize="none" /></div></div>}
