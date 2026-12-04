@@ -132,9 +132,10 @@ function mockBackend({ missingSms = false, ordinaryPending = false } = {}) {
           if (action === "revoke") {
             configs.set(id, { ...configs.get(id), enabled: false, created_at: null }); return respond(config(id));
           }
-          if (action === "inbox") {
+          if (action === "inbox" || action === "pending_inbox") {
             assert.deepEqual(Object.keys(body).sort(), ["p_page", "p_page_size"]);
-            const page = Number(body.p_page); const pageSize = Number(body.p_page_size); const items = inboxes.get(id);
+            const page = Number(body.p_page); const pageSize = Number(body.p_page_size);
+            const items = action === "pending_inbox" ? inboxes.get(id).filter(item => item.status === "pending") : inboxes.get(id);
             return respond({ items: clone(items.slice((page - 1) * pageSize, page * pageSize)), total: items.length, page, page_size: pageSize });
           }
           if (action === "confirm" || action === "confirm_with_rule" || action === "dismiss") {
@@ -348,6 +349,69 @@ async function smsMemoryWorkflow(browser) {
   } finally { await context.close(); }
 }
 
+async function prefilledSmsMemoryWorkflow(browser) {
+  const backend = mockBackend();
+  const merchant = "溪岸便利店(桥西店)";
+  const category = "食品酒水";
+  const subcategory = "食品采购";
+  const examples = [2480, 2690].map((amountCents, index) => {
+    const minute = 21 + index;
+    return {
+      id: `36000000-0000-4000-8000-00000000000${index + 1}`,
+      received_at: `2026-10-22T11:${minute}:00Z`,
+      status: "pending",
+      raw_text: `尾号xxxx卡10月22日19:${minute}支出(${merchant})${(amountCents / 100).toFixed(2)}元。【工商银行】`,
+      draft: { kind: "expense", amountCents, date: `2026-10-22T19:${minute}`, merchant, category, subcategory, source: "sms", note: "" },
+      warnings: [],
+      reason: null,
+      transaction_id: null,
+    };
+  });
+  backend.inboxes.get(OWNER).unshift(...examples);
+  const { page, context, errors } = await fixture(browser, backend, { width: 390, sms: false });
+  try {
+    await login(page);
+    await page.getByRole("button", { name: "去确认", exact: true }).click();
+    await page.getByRole("heading", { name: "待确认短信", exact: true }).waitFor();
+
+    const confirmations = () => backend.requests.filter(request => /\/moneytrail_sms_confirm(?:_with_rule)?$/.test(request.path));
+    for (const [index, item] of examples.entries()) {
+      const card = page.locator(".sms-message.pending").filter({
+        has: page.getByRole("heading", { name: merchant, exact: true }),
+        hasText: (item.draft.amountCents / 100).toFixed(2),
+      });
+      await card.getByRole("button", { name: "核对并记录", exact: true }).click();
+      assert.equal(await card.getByRole("combobox", { name: /^分类/ }).inputValue(), category);
+      assert.equal(await card.getByLabel("二级分类（可选）", { exact: true }).inputValue(), subcategory);
+      const remember = card.getByRole("checkbox", { name: "以后这家都这样分类", exact: true });
+      await remember.waitFor();
+      assert.equal(await remember.isChecked(), false, "the prefilled choice must require explicit opt-in");
+      assert.equal(confirmations().length, index);
+      assert.deepEqual(backend.rules.get(OWNER), []);
+      if (index === 1) await remember.check();
+
+      await card.getByRole("button", { name: "确认并记入账本", exact: true }).click();
+      await until(() => item.status === "recorded", "confirming a prefilled category");
+      assert.equal(confirmations().length, index + 1);
+      const request = confirmations().at(-1);
+      const expectedRpc = index === 1 ? "moneytrail_sms_confirm_with_rule" : "moneytrail_sms_confirm";
+      assert(request.path.endsWith(`/${expectedRpc}`));
+      assert.deepEqual(request.body, {
+        p_id: item.id,
+        p_draft: item.draft,
+        ...(index === 1 ? { p_remember: true } : {}),
+      });
+      await card.waitFor({ state: "hidden" });
+    }
+    assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 3);
+    assert.deepEqual(backend.rules.get(OWNER), [{ merchant, category, subcategory }]);
+    assert.deepEqual(backend.rules.get(MEMBER), []);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(backend.routeErrors, []);
+    passed("preclassified pending SMS remembers the exact primary and secondary category only after explicit opt-in");
+  } finally { await context.close(); }
+}
+
 async function rulesRetryWorkflow(browser) {
   const backend = mockBackend(); backend.controls.missingRules = true;
   const { page, context, errors } = await fixture(browser, backend, { sms: false });
@@ -512,7 +576,7 @@ async function failureWorkflow(browser) {
   await mkdir(ARTIFACTS, { recursive: true }); let output = "";
   const server = spawn(process.execPath, [path.join(ROOT, "node_modules", "vite", "bin", "vite.js"), "--host", "127.0.0.1", "--port", String(PORT)], { cwd: ROOT, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, MONEYTRAIL_BASE_PATH: "/Moneytrail-/", VITE_SUPABASE_URL: PROJECT, VITE_SUPABASE_PUBLISHABLE_KEY: PUBLIC_KEY, VITE_SUPABASE_ANON_KEY: "" } });
   server.stdout.on("data", c => { output += c; }); server.stderr.on("data", c => { output += c; }); let browser;
-  try { await ready(server, () => output); browser = await chromium.launch({ headless: true, ...(process.env.MONEYTRAIL_CHROMIUM_PATH ? { executablePath: process.env.MONEYTRAIL_CHROMIUM_PATH } : {}) }); await merchantMemoryWorkflow(browser); await cancelPendingMemoryWorkflow(browser); await smsMemoryWorkflow(browser); await rulesRetryWorkflow(browser); await workflow(browser, 390); await workflow(browser, 1440); await failureWorkflow(browser); await lateAccountWorkflow(browser); }
+  try { await ready(server, () => output); browser = await chromium.launch({ headless: true, ...(process.env.MONEYTRAIL_CHROMIUM_PATH ? { executablePath: process.env.MONEYTRAIL_CHROMIUM_PATH } : {}) }); await merchantMemoryWorkflow(browser); await cancelPendingMemoryWorkflow(browser); await smsMemoryWorkflow(browser); await prefilledSmsMemoryWorkflow(browser); await rulesRetryWorkflow(browser); await workflow(browser, 390); await workflow(browser, 1440); await failureWorkflow(browser); await lateAccountWorkflow(browser); }
   catch (error) { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; }
   finally { if (browser) await browser.close(); server.kill(); }
 })();
