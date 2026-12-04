@@ -1,6 +1,7 @@
 import SmsClassificationTools from "./SmsClassificationTools";
 import SmsShortcutSetup from "./SmsShortcutSetup";
 import SmsActivitySummary from "./SmsActivitySummary";
+import SmsBatchReview from "./SmsBatchReview";
 import { getReleasedBankSmsV4 } from "../lib/bankRulesV4";
 import { categoryText, DetailField, IncomeCategoryField, RefundOriginalField, TransactionDateInput } from "./TransactionMetadata";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -8,10 +9,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, KeyRound, MessageSquare, RefreshCw, ShieldCheck, Smartphone, X } from "lucide-react";
 import { CATEGORIES, formatMoney, isValidLocalDateTime, parseAmount, type Transaction } from "../lib/ledger";
 import { readCloudConfig } from "../lib/cloudConfig";
-import type { CloudStore } from "../lib/cloudStore";
+import type { CloudStore, CloudStoreState } from "../lib/cloudStore";
 import { incomeCategoryLabel } from "../lib/incomeCategories";
 import { refundCandidates } from "../lib/refundCandidates";
-import { SmsSetupError, confirmSms, dismissSms, fetchPendingSmsInbox, fetchSmsConfig, fetchSmsInbox, fetchSmsPreferences, revokeSmsToken, rotateSmsToken, setSmsMode, setSmsPreferences, type SmsConfig, type SmsDraft, type SmsInbox, type SmsInboxItem, type SmsPreferences } from "../lib/smsClient";
+import { SmsSetupError, applyPendingSms, confirmSms, dismissSms, fetchPendingSmsInbox, fetchSmsConfig, fetchSmsInbox, fetchSmsPreferences, previewPendingSms, revokeSmsToken, rotateSmsToken, setSmsMode, setSmsPreferences, type SmsConfig, type SmsDraft, type SmsInbox, type SmsInboxItem, type SmsPreferences } from "../lib/smsClient";
 import type { MerchantRule } from "../lib/merchantClassification";
 import type { SmsBankCode } from "../lib/smsBanks";
 import { canOfferMerchantMemory } from "./merchantMemory";
@@ -30,6 +31,8 @@ interface SmsAutomationPanelProps {
 }
 type Result = { owner: string; key: string; config: SmsConfig | null; inbox: SmsInbox; preferences: SmsPreferences | null; preferencesError: string | null };
 type Failure = { owner: string; key: string; setup: boolean; message: string };
+type BatchOffer = { owner: string; revision: number; items: { id: string; draft: SmsDraft }[] };
+type BatchReview = BatchOffer & { selectedIds: Set<string> };
 const PAGE_SIZE = 10;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Shanghai" });
 const kinds = [{ value: "expense", label: "消费支出" }, { value: "transfer", label: "转账，不计消费" }, { value: "refund", label: "退款" }, { value: "income", label: "收入" }] as const;
@@ -44,6 +47,10 @@ function receivedTime(value: string | null) {
   if (!value) return "尚未收到短信";
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? `${dateTime.format(date)}（北京时间）` : "—";
+}
+
+function canConfirmSms(state: CloudStoreState) {
+  return state.ready && !state.dirty && state.phase === "saved" && !state.recoveryError;
 }
 
 function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { item: SmsInboxItem; store: CloudStore; busy: boolean; canConfirm: boolean; onConfirm: (id: string, draft: SmsDraft, remember: boolean) => Promise<void>; onDismiss: (id: string) => Promise<void> }) {
@@ -182,6 +189,8 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const [setupBank, setSetupBank] = useState<{ owner: string; code: SmsBankCode }>({ owner: userId, code: "icbc" });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [batchOffer, setBatchOffer] = useState<BatchOffer | null>(null);
+  const [batchReview, setBatchReview] = useState<BatchReview | null>(null);
   const [setupOpen, setSetupOpen] = useState(initialSection === "setup");
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [classificationOpen, setClassificationOpen] = useState(false);
@@ -213,7 +222,10 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const token = secret?.owner === userId ? secret.value : "";
   const selectedSetupBank = setupBank.owner === userId ? setupBank.code : "icbc";
   const simpleTemplate = getReleasedBankSmsV4(projectUrl);
-  const canConfirm = syncState.ready && !syncState.dirty && syncState.phase === "saved" && !syncState.recoveryError;
+  const canConfirm = canConfirmSms(syncState);
+  const canLoadBatch = pendingOnly && result?.owner === userId && result.inbox.total > 0 && canConfirm;
+  const availableBatch = batchOffer?.owner === userId && batchOffer.revision === revision ? batchOffer : null;
+  const activeBatch = batchReview?.owner === userId && batchReview.revision === revision ? batchReview : null;
   const canRefreshLedger = syncState.ready && !syncState.dirty && syncState.phase !== "conflict" && !syncState.recoveryError;
   const publicConfig = readCloudConfig(import.meta.env);
   const endpoint = `${projectUrl.replace(/\/$/, "")}/rest/v1/rpc/moneytrail_receive_sms`;
@@ -263,6 +275,21 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
     }).finally(() => clearTimeout(timeout));
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
   }, [client, userId, key, page, pendingOnly]);
+  useEffect(() => {
+    setBatchOffer(null);
+    if (!canLoadBatch) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    void previewPendingSms(client, userId, controller.signal).then(preview => {
+      if (controller.signal.aborted) return;
+      const items = preview.items.flatMap(({ id, draft, eligible }) =>
+        eligible && draft?.kind === "expense" && draft.category !== "待分类" ? [{ id, draft }] : []);
+      setBatchOffer({ owner: userId, revision, items });
+    }).catch(() => {
+      // Manual review stays usable when the optional batch preview is unavailable.
+    }).finally(() => clearTimeout(timeout));
+    return () => { clearTimeout(timeout); controller.abort(); };
+  }, [client, userId, revision, canLoadBatch]);
   useEffect(() => {
     return () => { actionController.current?.abort(); actionController.current = null; setBusy(false); };
   }, [userId]);
@@ -334,8 +361,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
     catch { if (ownerRef.current === owner) setNotice("复制未完成，请长按内容手动复制。" ); }
   }
   async function confirm(id: string, draft: SmsDraft, remember: boolean) {
-    const state = store.getState();
-    if (!state.ready || state.dirty || state.phase !== "saved" || state.recoveryError) { setNotice("请先返回账本完成同步或处理冲突，再确认这条短信。" ); return; }
+    if (!canConfirmSms(store.getState())) { setNotice("请先返回账本完成同步或处理冲突，再确认这条短信。" ); return; }
     await run(async signal => {
       await confirmSms(client, userId, id, draft, signal, remember);
       if (signal.aborted) return;
@@ -346,6 +372,37 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   }
   async function dismiss(id: string) { await run(async signal => { await dismissSms(client, userId, id, signal); return "已忽略这条短信，原文已移除。"; }); }
 
+  function openBatchReview() {
+    if (!availableBatch?.items.length || !canConfirmSms(store.getState())) return;
+    setNotice("");
+    setBatchReview({ ...availableBatch, selectedIds: new Set(availableBatch.items.map(item => item.id)) });
+  }
+
+  function closeBatchReview() {
+    if (actionController.current) return;
+    setBatchReview(null);
+    if (notice) refresh();
+  }
+
+  async function confirmBatchReview() {
+    const selected = activeBatch?.items.filter(item => activeBatch.selectedIds.has(item.id));
+    if (!selected?.length) return;
+    await run(async signal => {
+      if (!canConfirmSms(store.getState())) throw new Error("请先完成账本同步，再批量入账。");
+      try {
+        const response = await applyPendingSms(client, userId, selected, signal);
+        if (signal.aborted || ownerRef.current !== userId) return;
+        const refreshNotice = await refreshSmsLedger(store);
+        return `已入账 ${response.recorded_count} 笔，剩余 ${response.pending_count} 条待确认。${refreshNotice}`;
+      } finally {
+        if (!signal.aborted && ownerRef.current === userId) {
+          setBatchReview(null);
+          refresh();
+        }
+      }
+    }, false);
+  }
+
   const inboxSection = inbox && <section className="sms-inbox" aria-labelledby={pendingOnly ? "sms-pending-title" : "sms-inbox-title"} ref={inboxRegion} tabIndex={-1}>
     <div className="sms-section-heading">
       <div>
@@ -354,6 +411,9 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
       </div>
       <button className="button secondary small" disabled={busy} onClick={pendingOnly ? refresh : () => void refreshInbox()} aria-label={pendingOnly ? "刷新待确认短信" : "刷新收件箱"}><RefreshCw size={15} />刷新</button>
     </div>
+    {pendingOnly && canConfirm && availableBatch && availableBatch.items.length > 0 && <div className="sms-batch-entrance">
+      <button className="button primary small" type="button" disabled={busy} onClick={openBatchReview}>批量核对 {availableBatch.items.length} 笔</button>
+    </div>}
     {!pendingOnly && config && <div className="sms-receipt-meta">
       <span>最近接收 {receivedTime(config.last_received_at)}</span>
       {config.pending_count > 0 && <span>{config.pending_count} 条待确认</span>}
@@ -378,7 +438,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
         }}>查看收件箱</button>}
       </section>}
 
-      <div className="sms-notice" role="status" aria-live="polite">{notice}</div>
+      <div className="sms-notice" role="status" aria-live="polite">{!activeBatch && notice}</div>
       {canRefreshLedger && syncState.phase !== "saved" && syncState.phase !== "syncing" && <div className="sms-sync-hint" role="status"><p>首页账目尚未刷新。{syncState.message}</p><button className="button secondary small" disabled={busy} onClick={() => void refreshInbox()}><RefreshCw size={15} />重试账本同步</button></div>}
       {loading ? <section className="sms-state" role="status"><RefreshCw className="auth-spinning" size={24} /><h2>{pendingOnly ? "正在读取待确认短信" : "正在读取接入状态"}</h2>{!pendingOnly && <p>正在连接当前账户的短信收件箱。</p>}</section> : currentFailure ? <section className="sms-state"><ShieldCheck size={28} /><h2>{pendingOnly ? "暂时无法读取待确认短信" : currentFailure.setup ? "短信接入尚未开通" : "暂时无法读取短信接入"}</h2><p role="alert">{currentFailure.message}</p>{!pendingOnly && currentFailure.setup && <p>请联系应用维护者完成短信接入配置，已有账本仍可使用。</p>}<button className="button secondary" onClick={refresh}><RefreshCw size={16} />{pendingOnly ? "重试" : "重新检查"}</button></section> : pendingOnly ? inboxSection : config && inbox && <>
         <div className="sms-main-grid">
@@ -447,6 +507,10 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
       </>}
       {!pendingOnly && <footer className="sms-footer"><ShieldCheck size={14} /><p>账本与收件箱按账户隔离。入账后移除原文，脱敏凭据长期保留在账本中；历史记录可能没有凭据。忽略不会新增账目或凭据。</p></footer>}
     </div>
+    {activeBatch && <SmsBatchReview items={activeBatch.items} selectedIds={activeBatch.selectedIds} busy={busy} canConfirm={canConfirm}
+      error={notice || (canConfirm ? undefined : "请先完成账本同步，再批量入账。")}
+      onChange={selectedIds => setBatchReview(currentReview => currentReview && { ...currentReview, selectedIds })}
+      onClose={closeBatchReview} onConfirm={() => void confirmBatchReview()} />}
     {!pendingOnly && <dialog className="sms-token-dialog" ref={tokenDialog} onCancel={clearSecret} onClose={clearSecret} aria-labelledby="sms-token-title">
       <div className="sms-token-heading"><KeyRound size={25} /><button className="icon-button" aria-label="关闭令牌窗口" onClick={clearSecret}><X size={18} /></button></div>
       <h2 id="sms-token-title">接入令牌，仅显示这一次</h2>

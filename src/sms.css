@@ -13,6 +13,7 @@
 .sms-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .sms-section-heading h2 { margin: 0; font-size: 19px; font-weight: 450; letter-spacing: .4px; }
 .sms-section-heading > div > p { margin: 8px 0 0; color: #9c978e; font-size: 11px; }
+.sms-batch-entrance { margin: 0 0 14px; }
 .sms-receipt-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 14px; color: #b7afa4; font-size: 11px; }
 .sms-section-description { margin-bottom: 23px; color: #a6a19a; font-size: 11px; line-height: 1.95; }
 .sms-mode-options { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
