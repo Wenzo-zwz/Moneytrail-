@@ -15,7 +15,7 @@ import { refundCandidates } from "../lib/refundCandidates";
 import { SmsSetupError, applyPendingSms, confirmSms, dismissSms, fetchPendingSmsInbox, fetchSmsConfig, fetchSmsInbox, fetchSmsPreferences, previewPendingSms, revokeSmsToken, rotateSmsToken, setSmsMode, setSmsPreferences, type SmsConfig, type SmsDraft, type SmsInbox, type SmsInboxItem, type SmsPreferences } from "../lib/smsClient";
 import type { MerchantRule } from "../lib/merchantClassification";
 import type { SmsBankCode } from "../lib/smsBanks";
-import { canOfferMerchantMemory } from "./merchantMemory";
+import { canOfferMerchantMemory, canRememberExpenseMerchant } from "./merchantMemory";
 import { refreshSmsLedger } from "../lib/smsLedgerSync";
 import { isShortcutTemplateCompatible } from "../lib/shortcutTemplate";
 
@@ -67,8 +67,14 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
   const [note, setNote] = useState(item.draft?.note ?? "");
   const [error, setError] = useState("");
   const [explicitChoice, setExplicitChoice] = useState(false);
-  const [remember, setRemember] = useState(true);
-  const canRemember = Boolean(item.draft && kind !== "" && item.warnings.length === 0 && canOfferMerchantMemory(item.draft, { ...item.draft, kind, merchant, category, subcategory }, explicitChoice));
+  const [remember, setRemember] = useState<boolean | null>(null);
+  const draftForMemory = item.draft && kind && item.warnings.length === 0
+    ? { ...item.draft, kind, merchant, category, subcategory }
+    : null;
+  const defaultRemember = item.draft && draftForMemory ? canOfferMerchantMemory(item.draft, draftForMemory, explicitChoice) : false;
+  const canRemember = defaultRemember || Boolean(item.reason === null && item.draft && draftForMemory
+    && canRememberExpenseMerchant(item.draft, draftForMemory));
+  const rememberSelected = remember ?? defaultRemember;
   const pending = item.status === "pending";
   const kindLabel = kinds.find(option => option.value === item.draft?.kind)?.label ?? "交易类型待核对";
   const amountPrefix = item.draft?.kind === "expense" ? "−" : item.draft?.kind === "income" || item.draft?.kind === "refund" ? "+" : "";
@@ -107,7 +113,7 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
       if (original.platform) next.platform = original.platform;
       else delete next.platform;
     }
-    await onConfirm(item.id, next, canRemember && remember);
+    await onConfirm(item.id, next, canRemember && rememberSelected);
   }
   return <article className={`sms-message ${item.status}`}>
     <div className="sms-message-heading"><span className={`sms-status ${item.status}`}>{pending ? "待确认" : item.status === "recorded" ? "已入账" : "已忽略"}</span><time dateTime={item.received_at}>{receivedTime(item.received_at)}</time></div>
@@ -129,7 +135,7 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
           <DetailField key={original?.id ?? ""} category={original?.category ?? category} value={original ? original.subcategory : subcategory} onChange={value => { setExplicitChoice(true); setSubcategory(value); }} disabled={busy || Boolean(original)} />
         </>}
         {original?.platform && <p className="sms-form-hint">消费平台 {original.platform}</p>}
-        {canRemember && <label className="sms-remember"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} disabled={busy} />以后这家都这样分类</label>}
+        {canRemember && <label className="sms-remember"><input type="checkbox" checked={rememberSelected} onChange={event => setRemember(event.target.checked)} disabled={busy} />以后这家都这样分类</label>}
         <label>备注<input type="text" autoComplete="off" maxLength={2000} value={note} onChange={event => setNote(event.target.value)} disabled={busy} /></label>
         {kind === "transfer" && <p className="sms-form-hint">转账会保留记录，不计入消费支出。</p>}
         {!item.draft && <p className="sms-form-hint">未能自动识别这条短信，请对照原文选择交易类型、逐项填写后再确认。支出付款详情也可用截图记账补录；先核对已有记录，避免重复。</p>}
