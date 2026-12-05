@@ -18,6 +18,9 @@ import type { SmsBankCode } from "../lib/smsBanks";
 import { canOfferMerchantMemory, canRememberExpenseMerchant } from "./merchantMemory";
 import { refreshSmsLedger } from "../lib/smsLedgerSync";
 import { isShortcutTemplateCompatible } from "../lib/shortcutTemplate";
+import TransferDetailsField from "./TransferDetailsField";
+import { inferTransferDirection, readTransferDetails, writeTransferDetails } from "../lib/transferDetails";
+import { canRememberOutgoingDonation } from "../lib/smsDonations";
 
 interface SmsAutomationPanelProps {
   client: SupabaseClient;
@@ -59,8 +62,15 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
   const [amount, setAmount] = useState(item.draft ? (item.draft.amountCents / 100).toFixed(2) : "");
   const [date, setDate] = useState(item.draft?.date ?? "");
   const [merchant, setMerchant] = useState(item.draft?.merchant ?? "");
-  const [category, setCategory] = useState(item.draft?.kind === "income" ? "待分类" : item.draft?.category ?? "待分类");
-  const [subcategory, setSubcategory] = useState(item.draft?.kind === "income" ? undefined : item.draft?.subcategory);
+  const originalExpense = item.draft?.kind === "expense" || item.draft?.kind === "refund" ? item.draft : null;
+  const [category, setCategory] = useState(originalExpense?.category ?? "待分类");
+  const [subcategory, setSubcategory] = useState(originalExpense?.subcategory);
+  const [transferDetail, setTransferDetail] = useState(() => {
+    const stored = item.draft?.kind === "transfer" ? item.draft.subcategory : undefined;
+    const details = readTransferDetails(stored);
+    if (stored && stored !== "未细分" && !details.purpose && !details.direction) return stored;
+    return writeTransferDetails({ ...details, direction: details.direction ?? inferTransferDirection(item.raw_text) }) ?? stored;
+  });
   const [incomeCategory, setIncomeCategory] = useState(incomeCategoryLabel(item.draft?.kind === "income" ? item.draft.subcategory : undefined));
   const [linkedTransactionId, setLinkedTransactionId] = useState("");
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -68,11 +78,16 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
   const [error, setError] = useState("");
   const [explicitChoice, setExplicitChoice] = useState(false);
   const [remember, setRemember] = useState<boolean | null>(null);
-  const draftForMemory = item.draft && kind && item.warnings.length === 0
-    ? { ...item.draft, kind, merchant, category, subcategory }
+  const adjustedDraft = item.draft && kind
+    ? { ...item.draft, kind, merchant, category, subcategory, date, amountCents: parseAmount(amount) ?? 0 }
     : null;
-  const defaultRemember = item.draft && draftForMemory ? canOfferMerchantMemory(item.draft, draftForMemory, explicitChoice) : false;
-  const canRemember = defaultRemember || Boolean(item.reason === null && item.draft && draftForMemory
+  const draftForMemory = item.warnings.length === 0 ? adjustedDraft : null;
+  const canRememberDonation = Boolean(explicitChoice && item.draft && adjustedDraft
+    && item.reason === null && item.warnings.every(warning => warning === "支付渠道或转账用途不明确")
+    && canRememberOutgoingDonation(item.draft, adjustedDraft, item.raw_text));
+  const defaultRemember = !canRememberDonation && item.draft && draftForMemory
+    ? canOfferMerchantMemory(item.draft, draftForMemory, explicitChoice) : false;
+  const canRemember = canRememberDonation || defaultRemember || Boolean(item.reason === null && item.draft && draftForMemory
     && canRememberExpenseMerchant(item.draft, draftForMemory));
   const rememberSelected = remember ?? defaultRemember;
   const pending = item.status === "pending";
@@ -93,6 +108,7 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
   function changeKind(next: SmsDraft["kind"] | "") {
     setKind(next);
     setLinkedTransactionId("");
+    setRemember(null);
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -102,8 +118,10 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
     if (!cents || !isValidLocalDateTime(date) || !merchant.trim() || merchant.length > 200) { setError("请填写有效的金额、时间和商户。"); return; }
     if (linkedTransactionId && !original) { setError("所选原消费已不可关联，请重新选择或暂不关联。"); return; }
     setError("");
-    const chosenCategory = kind === "income" ? "其他" : original?.category ?? category;
-    const chosenDetail = kind === "income" ? incomeCategory : original ? original.subcategory : subcategory?.trim();
+    const chosenCategory = kind === "income" ? "其他" : kind === "transfer"
+      ? (item.draft?.kind === "transfer" ? item.draft.category : "其他") : original?.category ?? category;
+    const chosenDetail = kind === "income" ? incomeCategory : kind === "transfer"
+      ? transferDetail : original ? original.subcategory : subcategory?.trim();
     const next: SmsDraft = { ...item.draft, kind, amountCents: cents, date, merchant: merchant.trim(), category: chosenCategory, source: "sms", note };
     if (chosenDetail) next.subcategory = chosenDetail;
     else delete next.subcategory;
@@ -118,7 +136,7 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
   return <article className={`sms-message ${item.status}`}>
     <div className="sms-message-heading"><span className={`sms-status ${item.status}`}>{pending ? "待确认" : item.status === "recorded" ? "已入账" : "已忽略"}</span><time dateTime={item.received_at}>{receivedTime(item.received_at)}</time></div>
     <div className="sms-message-summary"><div><h3>{item.draft?.merchant || "需要手动核对的银行短信"}</h3><p>{item.draft?.date.replace("T", " ") || "尚未识别交易时间"}</p><p className="sms-message-kind">{kindLabel}</p></div><strong className={amountClass}>{item.draft ? `${amountPrefix}${formatMoney(item.draft.amountCents)}` : "待核对"}</strong></div>
-    {item.draft && <p className="sms-form-hint">{categoryText(item.draft)}</p>}
+    {item.draft && (item.draft.kind !== "transfer" || categoryText(item.draft) !== "转账") && <p className="sms-form-hint">{categoryText(item.draft)}</p>}
     {pending ? <>
       {item.reason && <p className="sms-review-reason">{item.reason}</p>}
       {item.warnings.length > 0 && <ul className="sms-warnings">{item.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
@@ -130,14 +148,15 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
         <label>交易时间<TransactionDateInput value={date} onChange={setDate} disabled={busy} /></label>
         <label>商户或用途<input type="text" required autoComplete="off" maxLength={200} value={merchant} onChange={event => setMerchant(event.target.value)} disabled={busy} /></label>
         {originals && <RefundOriginalField full value={linkedTransactionId} onChange={setLinkedTransactionId} suggested={originals.suggested} other={originals.other} disabled={busy} />}
-        {kind === "income" ? <IncomeCategoryField value={incomeCategory} onChange={setIncomeCategory} disabled={busy} /> : <>
-          <label>分类<select value={original?.category ?? category} onChange={event => { setExplicitChoice(true); setCategory(event.target.value); setSubcategory("未细分"); }} disabled={busy || Boolean(original)}>{CATEGORIES.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-          <DetailField key={original?.id ?? ""} category={original?.category ?? category} value={original ? original.subcategory : subcategory} onChange={value => { setExplicitChoice(true); setSubcategory(value); }} disabled={busy || Boolean(original)} />
+        {kind === "income" ? <IncomeCategoryField value={incomeCategory} onChange={setIncomeCategory} disabled={busy} />
+          : kind === "transfer" ? <TransferDetailsField value={transferDetail} onChange={setTransferDetail} disabled={busy} /> : <>
+          <label>分类<select value={original?.category ?? category} onChange={event => { setExplicitChoice(true); setRemember(null); setCategory(event.target.value); setSubcategory("未细分"); }} disabled={busy || Boolean(original)}>{CATEGORIES.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+          <DetailField key={original?.id ?? ""} category={original?.category ?? category} value={original ? original.subcategory : subcategory} onChange={value => { setExplicitChoice(true); setRemember(null); setSubcategory(value); }} disabled={busy || Boolean(original)} />
         </>}
         {original?.platform && <p className="sms-form-hint">消费平台 {original.platform}</p>}
         {canRemember && <label className="sms-remember"><input type="checkbox" checked={rememberSelected} onChange={event => setRemember(event.target.checked)} disabled={busy} />以后这家都这样分类</label>}
         <label>备注<input type="text" autoComplete="off" maxLength={2000} value={note} onChange={event => setNote(event.target.value)} disabled={busy} /></label>
-        {kind === "transfer" && <p className="sms-form-hint">转账会保留记录，不计入消费支出。</p>}
+        {kind === "transfer" && <p className="sms-form-hint">转账仅保留流水。</p>}
         {!item.draft && <p className="sms-form-hint">未能自动识别这条短信，请对照原文选择交易类型、逐项填写后再确认。支出付款详情也可用截图记账补录；先核对已有记录，避免重复。</p>}
         {error && <p className="sms-form-error" role="alert">{error}</p>}
         <div className="sms-review-actions"><button className="button primary" type="submit" disabled={busy || !canConfirm}><Check size={16} />确认并记入账本</button><button className="button ghost" type="button" disabled={busy} onClick={() => void onDismiss(item.id)}>忽略此条</button></div>

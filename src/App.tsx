@@ -64,6 +64,8 @@ import { localLedgerStore } from "./lib/ledgerStore";
 import { categoryText, DetailField, IncomeCategoryField, RefundOriginalField, SmsEvidenceDisclosure, TransactionDateInput } from "./components/TransactionMetadata";
 import { incomeCategoryLabel } from "./lib/incomeCategories";
 import { EXPENSE_DETAILS } from "./lib/expenseCategories";
+import TransferDetailsField from "./components/TransferDetailsField";
+import { readTransferDetails, transferDirectionLabel } from "./lib/transferDetails";
 import { canOfferMerchantMemory } from "./components/merchantMemory";
 import AppUpdateSettings from "./components/AppUpdateSettings";
 import QuickStartSettings from "./components/QuickStartSettings";
@@ -274,9 +276,9 @@ function TransactionEditor({
   const automaticMerchant = useRef<string | null>(null);
   const canRemember = canLearn && canOfferMerchantMemory(memoryOriginal, draft, explicitChoice, isNew);
   function withPersonalCategory(next: DraftTransaction) {
-    if (!isNew || explicitChoice || next.kind === "income") return next;
-    const match = next.kind === "expense" ? classifyMerchant(next.merchant, merchantRules) : null;
-    if (match?.reason === "个人商户规则") return { ...next, category: match.category, subcategory: match.subcategory || "未细分" };
+    if (!isNew || explicitChoice || next.kind !== "expense") return next;
+    const match = classifyMerchant(next.merchant, merchantRules);
+    if (match.reason === "个人商户规则") return { ...next, category: match.category, subcategory: match.subcategory || "未细分" };
     return automaticMerchant.current ? { ...next, category: initial.category, subcategory: initial.subcategory } : next;
   }
   function applyPersonalCategory(next: DraftTransaction) {
@@ -290,11 +292,12 @@ function TransactionEditor({
     if (kind === "income") {
       next.category = "其他";
       next.subcategory = incomeCategoryLabel();
-    } else if (draft.kind === "income") {
+    } else if (kind === "transfer" || draft.kind === "transfer" || draft.kind === "income") {
       next.category = "待分类";
       delete next.subcategory;
     }
     if (kind !== "refund") delete next.linkedTransactionId;
+    automaticMerchant.current = null;
     applyPersonalCategory(next);
   }
   function submit(e: FormEvent) {
@@ -310,8 +313,10 @@ function TransactionEditor({
       amountCents: cents,
       merchant: draft.merchant.trim(),
       note: draft.note.trim(),
-      ...(classified.kind !== "income" && classified.subcategory ? { subcategory: classified.subcategory.trim() || "未细分" } : {}),
+      ...(classified.kind !== "income" && classified.kind !== "transfer" && classified.subcategory ? { subcategory: classified.subcategory.trim() || "未细分" } : {}),
     });
+    // The account saver retains a previous detail when a client omits it.
+    if (!next.subcategory && initial.subcategory && (initial.kind === "transfer" || next.kind === "transfer")) next.subcategory = "未细分";
     if (next.kind !== "refund") delete next.linkedTransactionId;
     if (!validateTransaction({ ...next, id: "validation" })) {
       setError("请检查金额、日期和商户，日期需为有效的本地时间。");
@@ -403,15 +408,16 @@ function TransactionEditor({
             {draft.kind === "income" ? <IncomeCategoryField full value={draft.subcategory} onChange={subcategory => {
               automaticMerchant.current = null;
               setDraft({ ...draft, category: "其他", subcategory });
-            }} /> : draft.kind !== "transfer" && categoryField}
+            }} /> : draft.kind === "transfer" ? <TransferDetailsField full value={draft.subcategory} onChange={subcategory => {
+              setDraft({ ...draft, subcategory });
+            }} /> : categoryField}
             {draft.kind === "refund" && <p className="form-field full help-text">退款计入实际到账月份。</p>}
             {draft.kind === "transfer" && <p className="form-field full help-text">转账、充值和还款不计入消费。</p>}
           </div>
           <details className="transaction-editor-details">
             <summary>更多信息</summary>
             <div className="form-grid">
-              {draft.kind === "transfer" && categoryField}
-              {draft.kind !== "income" && EXPENSE_DETAILS[draft.category] && (
+              {(draft.kind === "expense" || draft.kind === "refund") && EXPENSE_DETAILS[draft.category] && (
                 <div className="form-field full"><DetailField
                   key={draft.linkedTransactionId ?? ""}
                   category={draft.category}
@@ -473,7 +479,11 @@ function TransactionRow({
       : t.kind === "transfer"
         ? CreditCard
         : categoryIcon(t.category);
-  const category = t.kind === "income" ? incomeCategoryLabel(t.subcategory) : t.kind === "transfer" ? "转账"
+  const transfer = t.kind === "transfer" ? readTransferDetails(t.subcategory) : null;
+  const direction = transfer?.direction ? transferDirectionLabel(transfer.direction, transfer.purpose) : undefined;
+  const legacyTransferCategory = transfer && [t.category !== "待分类" && t.category,
+    !transfer.purpose && !direction && t.subcategory !== "未细分" && t.subcategory].filter(Boolean).join(" · ");
+  const category = t.kind === "income" ? incomeCategoryLabel(t.subcategory) : transfer ? [transfer.purpose || "转账", direction].filter(Boolean).join(" · ")
     : [t.category, t.subcategory !== "未细分" && t.subcategory].filter(Boolean).join(" · ");
   const kind = t.kind === "refund" ? KIND_NAMES.refund : undefined;
   return (
@@ -492,7 +502,11 @@ function TransactionRow({
       <div className="transaction-details">
         <dl>
           <div><dt>来源</dt><dd>{SOURCE_NAMES[t.source]}</dd></div>
-          {t.kind !== "income" && <div><dt>分类</dt><dd>{t.category} · {t.subcategory || "未细分"}</dd></div>}
+          {transfer ? <>
+            {transfer.purpose && <div><dt>转账用途</dt><dd>{transfer.purpose}</dd></div>}
+            {direction && <div><dt>资金方向</dt><dd>{direction}</dd></div>}
+            {legacyTransferCategory && <div><dt>分类</dt><dd>{legacyTransferCategory}</dd></div>}
+          </> : t.kind !== "income" && <div><dt>分类</dt><dd>{t.category} · {t.subcategory || "未细分"}</dd></div>}
           {t.platform && <div><dt>平台</dt><dd>{t.platform}</dd></div>}
           {t.note && <div><dt>备注</dt><dd>{t.note}</dd></div>}
         </dl>
@@ -624,7 +638,7 @@ export default function App({
       (category === "全部" || t.category === category) &&
       (kindFilter === "全部" || t.kind === kindFilter
         || (kindFilter === "spending" && (t.kind === "expense" || t.kind === "refund"))) &&
-      `${t.merchant} ${t.note} ${t.kind === "income" ? incomeCategoryLabel(t.subcategory) : `${t.category} ${t.subcategory || "未细分"} ${t.platform || ""}`}`
+      `${t.merchant} ${t.note} ${t.kind === "income" ? incomeCategoryLabel(t.subcategory) : `${t.kind === "transfer" ? "转账 " : ""}${t.category} ${t.subcategory || "未细分"} ${t.platform || ""}`}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );

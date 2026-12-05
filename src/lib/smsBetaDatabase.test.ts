@@ -126,6 +126,63 @@ it("stages a recognized payment and keeps the SMS pending when the shortcut stop
   expect(JSON.stringify(await inbox())).not.toContain(result.review_token);
 });
 
+it("remembers only the confirmed outgoing donation payee and requires an explicit batch confirmation", async () => {
+  const merchant = "转账财付通-青少年公积金";
+  const token = await rotate();
+  const first = await prepareV2(token, await sms(merchant, "1", 1));
+  const older = await prepareV2(token, await sms(merchant, "2", 2));
+  const original = (await inbox()).find(item => item.id === first.id)!.draft;
+  const donation = { ...original, kind: "expense", category: "其他", subcategory: "公益捐款" };
+  const remember = (draft: Record<string, unknown>, id = first.id, account = owner) =>
+    rpc("moneytrail_sms_confirm_with_rule", [id, draft, true], account);
+  await expect(remember(donation, first.id, other)).rejects.toThrow(/unavailable/);
+  await expect(remember({ ...donation, amountCents: 200 })).rejects.toThrow(/cannot establish/);
+  await expect(remember({ ...donation, merchant: "转账财付通-别的收款方" })).rejects.toThrow(/cannot establish/);
+  expect(await ledger()).toBeUndefined();
+  await expect(remember(donation)).resolves.toEqual({ status: "recorded", transaction_id: "sms-" + first.id });
+  await expect(remember({ ...donation, merchant: "测试重试" })).resolves.toEqual({ status: "recorded", transaction_id: "sms-" + first.id });
+  expect(await rpc("moneytrail_sms_beta_list_rules", [], owner)).toEqual({ rules: [
+    { merchant: "青少年公积金", category: "其他", subcategory: "公益捐款", auto_record: false },
+  ] });
+
+  await setPreferences("iphone", "secondary");
+  const later = await prepareV2(token, await sms(merchant, "3"));
+  expect(later).toMatchObject({ status: "pending", review_token: "" });
+  const another = await prepareV2(token, await sms("转账财付通-其他公益组织", "1"));
+  const grouped = await prepareV2(token, await sms("转账财付通-青少年公积金群收款", "1"));
+  const otherAccount = await prepareV2(await rotate(other), await sms(merchant, "1"));
+  expect(await inbox(other)).toMatchObject([{ id: otherAccount.id, draft: { category: "待分类" } }]);
+  expect((await inbox()).find(item => item.id === later.id)).toMatchObject({ status: "pending", draft: { category: "其他", subcategory: "公益捐款" } });
+  expect((await ledger()).data.transactions).toHaveLength(1);
+
+  const preview = () => rpc<{ items: { id: string; eligible: boolean; draft: Record<string, unknown> }[] }>("moneytrail_sms_preview_pending", [], owner);
+  const apply = (items: { id: string; draft: Record<string, unknown> }[]) => rpc("moneytrail_sms_apply_pending", [JSON.stringify(items)], owner);
+  const items = (await preview()).items;
+  expect(items.filter(item => item.eligible).map(item => item.id).sort()).toEqual([older.id, later.id].sort());
+  for (const id of [another.id, grouped.id]) expect(items.find(item => item.id === id)?.eligible).toBe(false);
+  const selection = items.filter(item => item.eligible).map(({ id, draft }) => ({ id, draft }));
+  expect(await apply(selection)).toMatchObject({ recorded_count: 2 });
+  expect(await apply(selection)).toMatchObject({ recorded_count: 0 });
+  expect((await ledger()).data.transactions.map(tx => tx.subcategory)).toEqual(["公益捐款", "公益捐款", "公益捐款"]);
+
+  const next = await prepareV2(token, await sms(merchant, "4"));
+  const draft = (await preview()).items.find(item => item.id === next.id)!.draft;
+  await setBetaRule("青少年公积金", "其他", "未细分", false);
+  await expect(apply([{ id: next.id, draft }])).rejects.toThrow(/preview has changed/);
+  await setBetaRule("青少年公积金", "其他", "公益捐款", false);
+  expect((await preview()).items.find(item => item.id === next.id)?.eligible).toBe(false);
+});
+
+it("keeps the reviewed transfer purpose and direction in the account ledger", async () => {
+  const result = await prepareV2(await rotate(), await sms("转账财付通-示例公司团建费", "4217.34"));
+  const original = (await inbox()).find(item => item.id === result.id)!.draft;
+  const transfer = { ...original, kind: "transfer", category: "其他", subcategory: "代收代付 · 代付", note: "公司团建费" };
+  await rpc("moneytrail_sms_confirm", [result.id, transfer], owner);
+  expect((await ledger()).data.transactions).toMatchObject([
+    { ...transfer, smsEvidence: { classificationReason: "人工确认：其他" } },
+  ]);
+});
+
 it("records an explicit category with preserved SMS evidence and applies a repeat only once", async () => {
   const result = await prepare(await rotate(), await sms());
   expect(await confirm(result.review_token, "交通出行")).toEqual({ accepted: true, status: "recorded", id: result.id });
@@ -319,16 +376,19 @@ it("recommends an existing merchant rule and records only a valid explicit secon
   expect((await ledger()).data.transactions).toMatchObject([{ category: "食品酒水", subcategory: "堂食聚餐" }]);
 });
 
-it("records 食品采购 as a built-in 食品酒水 detail without a merchant rule", async () => {
+it.each([
+  ["食品酒水", "食品采购"],
+  ["其他", "公益捐款"],
+])("records the built-in detail %s · %s without a merchant rule", async (category, subcategory) => {
   const token = await rotate();
   await setPreferences("iphone", "secondary");
   const result = await prepareV2(token, await sms());
   expect(result).toMatchObject({ status: "pending", suggested_subcategory: "" });
-  expect(await confirmV2(result.review_token, "交通出行", "食品采购")).toEqual(invalid);
+  expect(await confirmV2(result.review_token, "交通出行", subcategory)).toEqual(invalid);
   expect(await ledger()).toBeUndefined();
 
-  expect(await confirmV2(result.review_token, "食品酒水", "食品采购")).toMatchObject({ status: "recorded" });
-  expect((await ledger()).data.transactions).toMatchObject([{ category: "食品酒水", subcategory: "食品采购" }]);
+  expect(await confirmV2(result.review_token, category, subcategory)).toMatchObject({ status: "recorded" });
+  expect((await ledger()).data.transactions).toMatchObject([{ category, subcategory }]);
 });
 
 it("normalizes a legacy 食品采购 rule and reserves the detail for 食品酒水", async () => {
