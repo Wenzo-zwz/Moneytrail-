@@ -120,10 +120,21 @@ async function addManual(page, values = {}) {
   await modal
     .getByLabel("发生时间", { exact: true })
     .fill(values.date || "2026-10-22T12:30");
-  if (values.kind === "transfer") await expandDetails(modal, "更多信息");
-  await modal
-    .getByLabel("一级分类", { exact: true })
-    .selectOption(values.category || "食品酒水");
+  if (values.kind === "transfer") {
+    if (values.purpose) await modal.getByLabel("转账用途", { exact: true }).selectOption(values.purpose);
+    if (values.direction) await modal.getByLabel("资金方向", { exact: true }).selectOption(values.direction);
+  } else if (values.kind === "income") {
+    if (values.subcategory) await modal.getByLabel("收入类别", { exact: true }).selectOption(values.subcategory);
+  } else {
+    await modal.getByLabel("一级分类", { exact: true }).selectOption(values.category || "食品酒水");
+  }
+  if (values.note || (values.kind !== "income" && values.subcategory)) {
+    await expandDetails(modal, "更多信息");
+    if (values.note) await modal.getByLabel("备注（可选）", { exact: true }).fill(values.note);
+    if (values.kind !== "income" && values.subcategory) {
+      await modal.getByLabel("二级分类（可选）", { exact: true }).selectOption(values.subcategory);
+    }
+  }
   if (values.linkedTransactionId)
     await modal
       .getByLabel("关联原消费（可选）")
@@ -151,6 +162,101 @@ async function fixture(browser, mobile = false) {
   await page.getByRole("heading", { level: 1 }).waitFor();
   await page.locator("#month").fill("2026-10");
   return { page, context, errors };
+}
+
+async function transferPurposeAndDonationWorkflow(browser) {
+  const { page, context, errors } = await fixture(browser, true);
+  try {
+    const legacy = {
+      id: "legacy-bank-transfer", kind: "transfer", amountCents: 2300,
+      date: "2026-10-20T12:30", merchant: "旧转账记录", source: "manual",
+      category: "其他", subcategory: "旧转账归类", note: "旧备注",
+    };
+    await page.evaluate(({ key, legacy }) => {
+      localStorage.setItem(key, JSON.stringify({ version: 1, budgetCents: 0, billCheckedMonths: [], transactions: [legacy] }));
+    }, { key: KEY, legacy });
+    await page.reload({ waitUntil: "networkidle" });
+
+    const transfers = [
+      { merchant: "项目经费到账", amount: "600", date: "2026-10-10T10:00", purpose: "代收代付", direction: "in", directionLabel: "代收", note: "报销批次 MT-02" },
+      { merchant: "项目垫付材料", amount: "300", date: "2026-10-11T10:00", purpose: "代收代付", direction: "out", directionLabel: "代付" },
+      { merchant: "钱包充值", amount: "150", date: "2026-10-19T10:00", purpose: "本人账户划转", direction: "out", directionLabel: "转出" },
+      { merchant: "转入储蓄", amount: "800", date: "2026-10-02T10:00", purpose: "储蓄与投资", direction: "out", directionLabel: "存入" },
+      { merchant: "收回投资本金", amount: "800", date: "2026-10-21T10:00", purpose: "储蓄与投资", direction: "in", directionLabel: "转回" },
+    ];
+    for (const transfer of transfers) await addManual(page, { ...transfer, kind: "transfer" });
+    await addManual(page, { merchant: "充值后实际消费", amount: "38.50" });
+    await addManual(page, { kind: "income", merchant: "理财利息到账", amount: "4.25", subcategory: "其他收入" });
+    await addManual(page, { merchant: "公益机构捐款", amount: "12.34", category: "其他", subcategory: "公益捐款" });
+    await countIs(page, 9);
+
+    const { transactions } = await data(page);
+    for (const transfer of transfers) {
+      const item = transactions.find(t => t.merchant === transfer.merchant);
+      assert.equal(item.kind, "transfer");
+      assert.equal(item.subcategory, `${transfer.purpose} · ${transfer.directionLabel}`);
+      assert.equal(item.note, transfer.note || "");
+    }
+    assert.equal(transactions.find(t => t.merchant === "理财利息到账").subcategory, "其他收入");
+    const donation = transactions.find(t => t.merchant === "公益机构捐款");
+    assert.deepEqual({ kind: donation.kind, category: donation.category, subcategory: donation.subcategory },
+      { kind: "expense", category: "其他", subcategory: "公益捐款" });
+    await money(page, ".hero-amount", 50.84);
+    await money(page, ".hero-income dd", 4.25);
+
+    await go(page, "复盘", true);
+    await money(page, ".review-bill:not(.review-bill--annual) .review-bill-amount", 50.84);
+    await money(page, ".review-bill--annual .review-bill-amount", 50.84);
+    await money(page, ".review-bill--annual .review-bill-balance", -46.59);
+    const details = page.getByRole("region", { name: "分类明细", exact: true });
+    await details.getByRole("button", { name: "其他", exact: true }).click();
+    const donationDetail = details.locator(".review-detail").filter({ has: page.getByRole("button", { name: "公益捐款", exact: true }) });
+    assert.match(await donationDetail.innerText(), /¥12[.]34/);
+
+    await go(page, "账目", true);
+    const search = page.getByLabel("搜索商户或备注", { exact: true });
+    for (const [query, expected] of [["代收代付", 2], ["储蓄与投资", 2], ["转回", 1], ["报销批次 MT-02", 1], ["旧转账归类", 1], ["公益捐款", 1]]) {
+      await search.fill(query);
+      assert.equal(await page.locator(".transaction-entry").count(), expected, query);
+    }
+    await search.clear();
+    const edited = transfers[0];
+    await transactionAction(page, edited.merchant);
+    const modal = page.getByRole("dialog");
+    assert.equal(await modal.getByLabel("转账用途", { exact: true }).inputValue(), edited.purpose);
+    assert.equal(await modal.getByLabel("资金方向", { exact: true }).inputValue(), edited.direction);
+    await noOverflow(page, "390px transfer-purpose editor");
+    await modal.getByRole("button", { name: "取消", exact: true }).click();
+
+    await transactionAction(page, legacy.merchant);
+    assert.equal(await modal.getByLabel("转账用途", { exact: true }).inputValue(), "");
+    await expandDetails(modal, "更多信息");
+    await modal.getByLabel("备注（可选）", { exact: true }).fill("补充旧转账备注");
+    await modal.getByRole("button", { name: "确认保存", exact: true }).click();
+    await modal.waitFor({ state: "detached" });
+    assert.deepEqual((await data(page)).transactions.find(t => t.id === legacy.id), { ...legacy, note: "补充旧转账备注" });
+    passed("company funds, wallet top-up and savings principal are organized without affecting income or spending, and donations count as expenses");
+
+    await go(page, "设置", true);
+    const downloadPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "导出完整备份", exact: true }).click();
+    const downloaded = await downloadPromise;
+    const backupText = await readFile(await downloaded.path(), "utf8");
+    const backup = JSON.parse(backupText);
+    assert.deepEqual(backup.transactions, (await data(page)).transactions);
+    await addManual(page, { merchant: "恢复前的测试记录", amount: "2.34" });
+    await countIs(page, 10);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByLabel("选择 JSON 备份文件", { exact: true }).setInputFiles({
+      name: "transfer-backup.json", mimeType: "application/json", buffer: Buffer.from(backupText),
+    });
+    await countIs(page, 9);
+    assert.deepEqual(await data(page), backup);
+    assert.deepEqual(errors, []);
+    passed("editing an older transfer and restoring a backup preserve both legacy and new transfer metadata");
+  } finally {
+    await context.close();
+  }
 }
 
 async function visualReviewWorkflow(browser) {
@@ -1317,6 +1423,7 @@ async function staleEditorRegression(browser) {
         : {}),
       args: ["--no-sandbox"],
     });
+    await transferPurposeAndDonationWorkflow(browser);
     await visualReviewWorkflow(browser);
     await reviewNavigationWorkflow(browser);
     await mobileCategoryChartWorkflow(browser);

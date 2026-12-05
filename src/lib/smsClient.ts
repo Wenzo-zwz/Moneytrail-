@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { captureAccountBearer } from "./cloudClient";
 import { CATEGORIES, isValidLocalDateTime, normalizeTransactionCategory, type TransactionKind, type DraftTransaction } from "./ledger";
 import { canRememberMerchant, isPlatformOnlyMerchant, merchantKey, type MerchantRule } from "./merchantClassification";
+import { isDonationExpense, outgoingTransferPayee } from "./smsDonations";
 
 export type SmsMode = "review" | "auto";
 export type SmsPreferences = {
@@ -298,7 +299,8 @@ export async function confirmSms(client: SupabaseClient, userId: string, id: str
   let clean: SmsDraft;
   try { clean = readDraft(draft); }
   catch { throw new Error("请填写有效的短信金额、日期、交易对象和分类。"); }
-  if (remember && (clean.kind !== "expense" || clean.category === "待分类" || !canRememberMerchant(clean.merchant))) throw new Error("请选择具体消费商户和有效分类；渠道、群收款及不明转账不能保存规则。");
+  const rememberDonation = isDonationExpense(clean) && Boolean(outgoingTransferPayee(clean.merchant));
+  if (remember && (clean.kind !== "expense" || clean.category === "待分类" || (!canRememberMerchant(clean.merchant) && !rememberDonation))) throw new Error("请选择具体消费商户和有效分类；渠道、群收款及不明转账不能保存规则。");
   const response = remember
     ? await classificationRpc(client, userId, "moneytrail_sms_confirm_with_rule", { p_id: id, p_draft: clean, p_remember: true }, signal)
     : await rpc(client, userId, "moneytrail_sms_confirm", { p_id: id, p_draft: clean }, signal);

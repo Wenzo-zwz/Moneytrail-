@@ -7,6 +7,7 @@ const CUSTOM_DETAIL = "__custom__";
 
 export function categoryText(transaction: Pick<DraftTransaction, "category" | "subcategory" | "platform"> & Partial<Pick<DraftTransaction, "kind">>) {
   if (transaction.kind === "income") return incomeCategoryLabel(transaction.subcategory);
+  if (transaction.kind === "transfer") return transaction.subcategory !== "未细分" ? transaction.subcategory || "转账" : "转账";
   return `${transaction.category} · ${transaction.subcategory || "未细分"}${transaction.platform ? ` · ${transaction.platform}` : ""}`;
 }
 

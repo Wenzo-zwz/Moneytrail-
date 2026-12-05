@@ -56,6 +56,7 @@ function mockBackend({ missingSms = false, ordinaryPending = false } = {}) {
     ledgers.get(OWNER).data.billCheckedMonths.push("2026-10");
   }
   const rules = new Map([[OWNER, []], [MEMBER, []]]);
+  const classifiedPendingDrafts = new Map();
   const controls = { failPush: false, missingRules: false, delayPreview: 0 };
   const requests = []; const routeErrors = []; const secrets = [];
   const config = (id) => ({ ...clone(configs.get(id)), pending_count: inboxes.get(id).filter((item) => item.status === "pending").length });
@@ -107,14 +108,28 @@ function mockBackend({ missingSms = false, ordinaryPending = false } = {}) {
           if (action === "set_category_rule" || action === "set_merchant_rule") { const next = rules.get(id).filter(r => r.merchant !== body.p_merchant); if (body.p_category !== null) next.push({ merchant: body.p_merchant, category: body.p_category, ...(body.p_subcategory ? { subcategory: body.p_subcategory } : {}) }); rules.set(id, next); return respond({ rules: next }); }
           if (action === "preview_pending") {
             if (controls.delayPreview) await new Promise(resolve => setTimeout(resolve, controls.delayPreview));
-            const items = inboxes.get(id).filter(item => item.status === "pending").map(item => ({ id: item.id, draft: item.draft, eligible: item.draft?.merchant === "美团外卖", reason: item.draft?.merchant === "美团外卖" ? "餐饮商户" : "需要确认用途" }));
+            const items = inboxes.get(id).filter(item => item.status === "pending").map(item => {
+              const classifiedDraft = classifiedPendingDrafts.get(item.id);
+              const eligible = Boolean(classifiedDraft) || item.draft?.merchant === "美团外卖";
+              const reason = classifiedDraft ? "商户分类规则" : eligible ? "餐饮商户" : "需要确认用途";
+              return { id: item.id, draft: classifiedDraft ?? item.draft, eligible, reason };
+            });
             return respond({ items, recordable_count: items.filter(i => i.eligible).length, pending_count: items.length });
           }
           if (action === "apply_pending") {
-            assert.equal(body.p_items.length, 1); const selected = body.p_items[0]; const item = inboxes.get(id).find(i => i.id === selected.id); assert.equal(item.draft.merchant, "美团外卖");
-            const transaction = { ...clone(selected.draft), id: `sms-${item.id}`, sourceRef: `sms-${item.id}` }; const current = ledgers.get(id);
-            current.data.transactions.push(transaction); current.revision++; Object.assign(item, { status: "recorded", raw_text: null, transaction_id: transaction.id });
-            return respond({ recorded_count: 1, pending_count: inboxes.get(id).filter(i => i.status === "pending").length });
+            const current = ledgers.get(id);
+            for (const selected of body.p_items) {
+              const item = inboxes.get(id).find(i => i.id === selected.id);
+              assert.equal(item?.status, "pending");
+              const classifiedDraft = classifiedPendingDrafts.get(item.id);
+              if (classifiedDraft) assert.deepEqual(selected.draft, classifiedDraft);
+              else assert.equal(item.draft.merchant, "美团外卖");
+              const transaction = { ...clone(selected.draft), id: `sms-${item.id}`, sourceRef: `sms-${item.id}` };
+              current.data.transactions.push(transaction);
+              current.revision++;
+              Object.assign(item, { status: "recorded", raw_text: null, draft: selected.draft, transaction_id: transaction.id });
+            }
+            return respond({ recorded_count: body.p_items.length, pending_count: inboxes.get(id).filter(i => i.status === "pending").length });
           }
           if (action === "activity_summary") return respond({ period_start: "2026-10-15T11:30:00Z", period_end: "2026-10-22T11:30:00Z", time_zone: "Asia/Shanghai", received_count: 0, recorded_count: 0, pending_count: 0, dismissed_count: 0 });
           if (action === "config") return respond(config(id));
@@ -161,7 +176,7 @@ function mockBackend({ missingSms = false, ordinaryPending = false } = {}) {
       }
     });
   }
-  return { attach, requests, routeErrors, ledgers, inboxes, configs, secrets, controls, rules };
+  return { attach, requests, routeErrors, ledgers, inboxes, configs, secrets, controls, rules, classifiedPendingDrafts };
 }
 async function ready(server, output) {
   const deadline = Date.now() + 20000;
@@ -412,6 +427,122 @@ async function prefilledSmsMemoryWorkflow(browser) {
   } finally { await context.close(); }
 }
 
+async function transferPurposeAndDonationWorkflow(browser) {
+  const backend = mockBackend();
+  const merchant = "转账财付通-青少年公积金";
+  function sample(index, { subject = merchant, amountCents, incoming = false }) {
+    const minute = 10 + index;
+    const amount = (amountCents / 100).toFixed(2);
+    return {
+      id: `38000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      received_at: `2026-10-22T11:${minute}:00Z`,
+      status: "pending",
+      raw_text: `尾号xxxx卡10月22日19:${minute}${incoming ? "工商银行收入" : "支出"}(${subject})${amount}元，余额123.45元。【工商银行】`,
+      draft: {
+        kind: incoming ? "transfer" : "expense", amountCents, date: `2026-10-22T19:${minute}`,
+        merchant: subject, category: "待分类", source: "sms", note: "",
+      },
+      warnings: ["支付渠道或转账用途不明确"],
+      reason: null,
+      transaction_id: null,
+    };
+  }
+  const transfer = sample(1, { subject: "转账财付通-示例代付款", amountCents: 4000 });
+  const donation = sample(2, { amountCents: 1000 });
+  const credit = sample(3, { amountCents: 2200, incoming: true });
+  backend.inboxes.get(OWNER).unshift(transfer, donation, credit);
+  const { page, context, errors } = await fixture(browser, backend, { width: 390, sms: false });
+  try {
+    await login(page);
+    await page.getByRole("button", { name: "去确认", exact: true }).click();
+    await page.getByRole("heading", { name: "待确认短信", exact: true }).waitFor();
+    const rememberName = "以后这家都这样分类";
+    const confirmations = () => backend.requests.filter(request => /\/moneytrail_sms_confirm(?:_with_rule)?$/.test(request.path));
+
+    async function edit(item) {
+      const card = page.locator(".sms-message.pending").filter({
+        has: page.getByRole("heading", { name: item.draft.merchant, exact: true }),
+        hasText: (item.draft.amountCents / 100).toFixed(2),
+      });
+      await card.getByRole("button", { name: "核对并记录", exact: true }).click();
+      return card;
+    }
+
+    async function selectDonation(card) {
+      await card.getByRole("combobox", { name: /^交易类型/ }).selectOption("expense");
+      await card.getByRole("combobox", { name: /^分类/ }).selectOption("其他");
+      await card.getByLabel("二级分类（可选）", { exact: true }).selectOption("公益捐款");
+    }
+
+    const transferCard = await edit(transfer);
+    await transferCard.getByRole("combobox", { name: /^交易类型/ }).selectOption("transfer");
+    assert.equal(await transferCard.getByLabel("资金方向", { exact: true }).inputValue(), "out");
+    await transferCard.getByLabel("转账用途", { exact: true }).selectOption({ label: "代收代付" });
+    assert.equal(await transferCard.getByLabel("资金方向", { exact: true }).locator("option:checked").innerText(), "代付");
+    assert.equal(await transferCard.getByRole("checkbox", { name: rememberName, exact: true }).count(), 0);
+    await transferCard.getByRole("button", { name: "确认并记入账本", exact: true }).click();
+    await until(() => transfer.status === "recorded", "recording an outgoing transfer purpose");
+    assert(confirmations()[0].path.endsWith("/moneytrail_sms_confirm"));
+    let saved = backend.ledgers.get(OWNER).data.transactions.at(-1);
+    assert.equal(saved.kind, "transfer");
+    assert.equal(saved.amountCents, transfer.draft.amountCents);
+    assert.equal(saved.subcategory, "代收代付 · 代付");
+    await transferCard.waitFor({ state: "hidden" });
+
+    const creditCard = await edit(credit);
+    await selectDonation(creditCard);
+    assert.equal(await creditCard.getByRole("checkbox", { name: rememberName, exact: true }).count(), 0, "a credit cannot teach an outgoing donation rule");
+    await creditCard.getByRole("button", { name: "收起核对", exact: true }).click();
+    assert.equal(confirmations().length, 1);
+    assert.deepEqual(backend.rules.get(OWNER), []);
+
+    const donationCard = await edit(donation);
+    await selectDonation(donationCard);
+    const remember = donationCard.getByRole("checkbox", { name: rememberName, exact: true });
+    await remember.waitFor();
+    assert.equal(await remember.isChecked(), false, "a transfer-to-donation rule requires opt-in");
+    await remember.check();
+    await donationCard.getByRole("button", { name: "确认并记入账本", exact: true }).click();
+    await until(() => donation.status === "recorded", "recording a donation with its exact merchant rule");
+    assert.equal(confirmations().length, 2);
+    assert(confirmations()[1].path.endsWith("/moneytrail_sms_confirm_with_rule"));
+    const rule = { merchant, category: "其他", subcategory: "公益捐款" };
+    const donationDraft = { ...donation.draft, category: rule.category, subcategory: rule.subcategory };
+    assert.deepEqual(confirmations()[1].body, { p_id: donation.id, p_draft: donationDraft, p_remember: true });
+    saved = backend.ledgers.get(OWNER).data.transactions.at(-1);
+    assert.equal(saved.kind, "expense");
+    assert.equal(saved.subcategory, "公益捐款");
+    assert.deepEqual(backend.rules.get(OWNER), [rule]);
+    assert.deepEqual(backend.rules.get(MEMBER), []);
+    await donationCard.waitFor({ state: "hidden" });
+
+    const laterReceipts = [sample(4, { amountCents: 1500 }), sample(5, { amountCents: 1600 })];
+    for (const receipt of laterReceipts) {
+      backend.inboxes.get(OWNER).unshift(receipt);
+      backend.classifiedPendingDrafts.set(receipt.id, { ...receipt.draft, category: rule.category, subcategory: rule.subcategory });
+    }
+    await page.getByRole("button", { name: "刷新待确认短信", exact: true }).click();
+    await page.getByRole("button", { name: "批量核对 2 笔", exact: true }).click();
+    const batch = page.getByRole("dialog", { name: "批量核对", exact: true });
+    await batch.getByText("其他 · 公益捐款", { exact: true }).waitFor();
+    assert.equal(await batch.locator(".sms-batch-group").count(), 1);
+    await batch.getByText("¥31.00", { exact: true }).waitFor();
+    await batch.getByRole("button", { name: "确认入账 2 笔", exact: true }).click();
+    await page.getByText("已入账 2 笔，剩余 3 条待确认。", { exact: true }).waitFor();
+    const apply = backend.requests.filter(request => request.path.endsWith("/moneytrail_sms_apply_pending"));
+    assert.equal(apply.length, 1);
+    assert.deepEqual(apply[0].body.p_items.map(item => item.id).sort(), laterReceipts.map(item => item.id).sort());
+    assert.equal(backend.inboxes.get(OWNER).find(item => item.id === credit.id).status, "pending");
+    await page.getByRole("button", { name: "返回总览", exact: true }).click();
+    assert.equal(await page.locator(".hero-amount").innerText(), "¥99.00", "only the three donations contribute to net spending");
+    assert.equal(await page.locator(".hero-income dd").innerText(), "¥0.00", "the outgoing transfer contributes to neither spending nor income");
+    await noOverflow(page, "390px transfer and donation flow");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(backend.routeErrors, []);
+    passed("pending transfers preserve purpose without affecting totals; an opted-in donation rule qualifies the exact merchant for a later batch");
+  } finally { await context.close(); }
+}
+
 async function rulesRetryWorkflow(browser) {
   const backend = mockBackend(); backend.controls.missingRules = true;
   const { page, context, errors } = await fixture(browser, backend, { sms: false });
@@ -576,7 +707,7 @@ async function failureWorkflow(browser) {
   await mkdir(ARTIFACTS, { recursive: true }); let output = "";
   const server = spawn(process.execPath, [path.join(ROOT, "node_modules", "vite", "bin", "vite.js"), "--host", "127.0.0.1", "--port", String(PORT)], { cwd: ROOT, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, MONEYTRAIL_BASE_PATH: "/Moneytrail-/", VITE_SUPABASE_URL: PROJECT, VITE_SUPABASE_PUBLISHABLE_KEY: PUBLIC_KEY, VITE_SUPABASE_ANON_KEY: "" } });
   server.stdout.on("data", c => { output += c; }); server.stderr.on("data", c => { output += c; }); let browser;
-  try { await ready(server, () => output); browser = await chromium.launch({ headless: true, ...(process.env.MONEYTRAIL_CHROMIUM_PATH ? { executablePath: process.env.MONEYTRAIL_CHROMIUM_PATH } : {}) }); await merchantMemoryWorkflow(browser); await cancelPendingMemoryWorkflow(browser); await smsMemoryWorkflow(browser); await prefilledSmsMemoryWorkflow(browser); await rulesRetryWorkflow(browser); await workflow(browser, 390); await workflow(browser, 1440); await failureWorkflow(browser); await lateAccountWorkflow(browser); }
+  try { await ready(server, () => output); browser = await chromium.launch({ headless: true, ...(process.env.MONEYTRAIL_CHROMIUM_PATH ? { executablePath: process.env.MONEYTRAIL_CHROMIUM_PATH } : {}) }); await merchantMemoryWorkflow(browser); await cancelPendingMemoryWorkflow(browser); await smsMemoryWorkflow(browser); await prefilledSmsMemoryWorkflow(browser); await transferPurposeAndDonationWorkflow(browser); await rulesRetryWorkflow(browser); await workflow(browser, 390); await workflow(browser, 1440); await failureWorkflow(browser); await lateAccountWorkflow(browser); }
   catch (error) { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; }
   finally { if (browser) await browser.close(); server.kill(); }
 })();
