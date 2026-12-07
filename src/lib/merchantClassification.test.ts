@@ -46,6 +46,12 @@ describe("merchant classification", () => {
     expect(merchantKey("财付通-群收款")).toBe("");
     expect(merchantKey("转账张三")).toBe("");
   });
+  it("keeps named foundations distinct from fund products and unverified payment labels", () => {
+    expect(merchantKey("上海联劝公益基金会")).toBe("上海联劝公益基金会");
+    for (const merchant of ["公益基金会", "慈善基金会", "缴费财付通-上海联劝公益基金会", "缴费财付通上海联劝公益基金会", "联劝基金会申购", "示例基金理财"]) {
+      expect(merchantKey(merchant), merchant).toBe("");
+    }
+  });
   it("reuses an exact remembered merchant across Douyin and other payment prefixes", () => {
     const rules = [{ merchant: "北京轨道交通", category: "交通", subcategory: "公共交通" }];
     expect(merchantKey("消费抖音支付-北京轨道交通")).toBe(merchantKey("北京轨道交通"));

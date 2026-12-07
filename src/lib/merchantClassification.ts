@@ -87,10 +87,16 @@ function normalizeMerchant(merchant: string, preservePlatform = false): string {
   return result;
 }
 
+export function isNamedFoundation(merchant: string): boolean {
+  return /^[\p{L}\p{N}·]{2,}基金会$/u.test(merchant)
+    && !/^(?:(?:公益|慈善)+基金会$|缴费(?:财付通|微信支付))/.test(merchant);
+}
+
 function needsReview(merchant: string): boolean {
   // Phone service is a purchase; moving money to a wallet is a different event.
   const withoutPhone = merchant.replace(/(?:手机|话费|流量)充值/g, "");
-  return /群收款/.test(merchant) || fundWords.test(withoutPhone) || outcomeWords.test(merchant);
+  const fundDescription = isNamedFoundation(merchant) ? withoutPhone.replace(/基金会$/, "") : withoutPhone;
+  return /群收款/.test(merchant) || fundWords.test(fundDescription) || outcomeWords.test(merchant);
 }
 
 /** Exact identity only: never remember a generic channel, group or transfer as a merchant. */

@@ -443,7 +443,7 @@ async function prefilledSmsMemoryWorkflow(browser) {
 
 async function transferPurposeAndDonationWorkflow(browser) {
   const backend = mockBackend();
-  const merchant = "转账财付通-青少年公积金";
+  const merchant = "缴费财付通-上海联劝公益基金会";
   function sample(index, { subject = merchant, amountCents, incoming = false }) {
     const minute = 10 + index;
     const amount = (amountCents / 100).toFixed(2);
@@ -462,7 +462,7 @@ async function transferPurposeAndDonationWorkflow(browser) {
     };
   }
   const transfer = sample(1, { subject: "转账财付通-示例代付款", amountCents: 4000 });
-  const donation = sample(2, { amountCents: 1000 });
+  const donation = sample(2, { amountCents: 100 });
   const credit = sample(3, { amountCents: 2200, incoming: true });
   backend.inboxes.get(OWNER).unshift(transfer, donation, credit);
   const { page, context, errors } = await fixture(browser, backend, { width: 390, sms: false });
@@ -482,10 +482,10 @@ async function transferPurposeAndDonationWorkflow(browser) {
       return card;
     }
 
-    async function selectDonation(card) {
+    async function selectDonationCategory(card) {
       await card.getByRole("combobox", { name: /^交易类型/ }).selectOption("expense");
       await card.getByRole("combobox", { name: /^分类/ }).selectOption("其他");
-      await card.getByLabel("二级分类（可选）", { exact: true }).selectOption("公益捐款");
+      return card.getByLabel("二级分类（可选）", { exact: true });
     }
 
     const transferCard = await edit(transfer);
@@ -506,7 +506,8 @@ async function transferPurposeAndDonationWorkflow(browser) {
     await transferCard.waitFor({ state: "hidden" });
 
     const creditCard = await edit(credit);
-    await selectDonation(creditCard);
+    const creditDetail = await selectDonationCategory(creditCard);
+    await creditDetail.selectOption("公益捐款");
     const creditRemember = creditCard.getByRole("checkbox", { name: rememberName, exact: true });
     assert.equal(await creditRemember.isVisible(), true);
     assert.equal(await creditRemember.isEnabled(), false, "a credit cannot teach an outgoing donation rule");
@@ -517,11 +518,13 @@ async function transferPurposeAndDonationWorkflow(browser) {
     const donationCard = await edit(donation);
     const remember = donationCard.getByRole("checkbox", { name: rememberName, exact: true });
     await remember.waitFor();
-    assert.equal(await remember.isEnabled(), false, "an unclassified transfer cannot teach a donation rule");
+    assert.equal(await remember.isEnabled(), false, "an unclassified payment cannot teach a donation rule");
     assert.equal(await donationCard.getByText("选「其他 → 公益捐款」后可勾选。", { exact: true }).isVisible(), true);
-    await selectDonation(donationCard);
+    const donationDetail = await selectDonationCategory(donationCard);
+    assert.equal(await remember.isEnabled(), false, "selecting 其他 alone does not teach a foundation donation rule");
+    await donationDetail.selectOption("公益捐款");
     assert.equal(await remember.isEnabled(), true);
-    assert.equal(await remember.isChecked(), false, "a transfer-to-donation rule requires opt-in");
+    assert.equal(await remember.isChecked(), false, "a foundation donation rule requires opt-in");
     await remember.check();
     await donationCard.getByRole("button", { name: "确认并记入账本", exact: true }).click();
     await until(() => donation.status === "recorded", "recording a donation with its exact merchant rule");
@@ -555,12 +558,12 @@ async function transferPurposeAndDonationWorkflow(browser) {
     assert.deepEqual(apply[0].body.p_items.map(item => item.id).sort(), laterReceipts.map(item => item.id).sort());
     assert.equal(backend.inboxes.get(OWNER).find(item => item.id === credit.id).status, "pending");
     await page.getByRole("button", { name: "返回总览", exact: true }).click();
-    assert.equal(await page.locator(".hero-amount").innerText(), "¥99.00", "only the three donations contribute to net spending");
+    assert.equal(await page.locator(".hero-amount").innerText(), "¥90.00", "only the three donations contribute to net spending");
     assert.equal(await page.locator(".hero-income dd").innerText(), "¥0.00", "the outgoing transfer contributes to neither spending nor income");
     await noOverflow(page, "390px transfer and donation flow");
     assert.deepEqual(errors, []);
     assert.deepEqual(backend.routeErrors, []);
-    passed("pending transfers preserve purpose without affecting totals; an opted-in donation rule qualifies the exact merchant for a later batch");
+    passed("pending transfers preserve purpose; an opted-in foundation payment rule qualifies the exact merchant for a later batch");
   } finally { await context.close(); }
 }
 
