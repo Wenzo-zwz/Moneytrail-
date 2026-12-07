@@ -2,10 +2,10 @@ import { canRememberMerchant, merchantKey } from "./merchantClassification";
 import { inferTransferDirection } from "./transferDetails";
 import type { DraftTransaction } from "./ledger";
 
-type DonationDraft = Pick<DraftTransaction, "kind" | "category" | "subcategory" | "merchant" | "date" | "amountCents">;
+type ReceiptDetails = Pick<DraftTransaction, "merchant" | "date" | "amountCents">;
 const ambiguousPayee = /群收款|群付款|同名|本人账户|自有账户|转存|归集|投资|储蓄|代收|代付|待到账|预计|申请|受理|未完成|未到账|银行|AA收款/i;
 
-export function isDonationExpense(draft: Pick<DonationDraft, "kind" | "category" | "subcategory">) {
+export function isDonationExpense(draft: Pick<DraftTransaction, "kind" | "category" | "subcategory">) {
   return draft.kind === "expense" && draft.category === "其他" && draft.subcategory === "公益捐款";
 }
 
@@ -15,8 +15,8 @@ export function outgoingTransferPayee(merchant: string): string {
   return payee && !ambiguousPayee.test(payee) && canRememberMerchant(payee) ? merchantKey(payee) : "";
 }
 
-export function canRememberOutgoingDonation(original: DonationDraft, next: DonationDraft, raw?: string | null) {
-  if (!isDonationExpense(next) || !raw || (original.kind !== "expense" && original.kind !== "transfer")
+export function matchesOutgoingDonationReceipt(original: ReceiptDetails & Pick<DraftTransaction, "kind">, next: ReceiptDetails, raw?: string | null) {
+  if (!raw || (original.kind !== "expense" && original.kind !== "transfer")
     || original.amountCents !== next.amountCents || original.date !== next.date) return false;
   const normalizedRaw = raw.normalize("NFKC").trim();
   if (!/^尾号[0-9xX*]{4}卡(?:\d{4}年)?\d{1,2}月\d{1,2}日\d{1,2}:\d{2}支出\(.*【工商银行】$/.test(normalizedRaw)
