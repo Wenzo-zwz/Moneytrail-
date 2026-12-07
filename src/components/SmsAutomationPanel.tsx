@@ -40,11 +40,11 @@ const PAGE_SIZE = 10;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Shanghai" });
 const kinds = [{ value: "expense", label: "消费支出" }, { value: "transfer", label: "转账，不计消费" }, { value: "refund", label: "退款" }, { value: "income", label: "收入" }] as const;
 const defaultPreferences: SmsPreferences = { mode: "auto", category_depth: "primary" };
-const categoryShortcutFile = "moneytrail-bank-sms-category-beta.unsigned.plist";
-const categoryShortcutDownload = `${import.meta.env.BASE_URL}shortcuts/${categoryShortcutFile}`;
-const signedShortcutFile = "MoneyTrail-SMS-Category-Beta.shortcut";
-const unsignedBinary = "MoneyTrail-SMS-Category-Beta.unsigned.shortcut";
-const signCategoryShortcut = `cd ~/Downloads && plutil -convert binary1 -o ${unsignedBinary} ${categoryShortcutFile} && shortcuts sign --mode anyone --input ${unsignedBinary} --output ${signedShortcutFile}`;
+const categoryShortcutFile = "MoneyTrail-SMS-Category-Beta-v3.unsigned.plist";
+const categoryShortcutDownload = `${import.meta.env.BASE_URL}shortcuts/moneytrail-bank-sms-category-beta.unsigned.plist?v=3`;
+const signedShortcutFile = "MoneyTrail-SMS-Category-Beta-v3.shortcut";
+const unsignedBinary = "MoneyTrail-SMS-Category-Beta-v3.unsigned.shortcut";
+const signCategoryShortcut = `cd ~/Downloads && /usr/bin/plutil -convert binary1 -o ${unsignedBinary} ${categoryShortcutFile} && /usr/bin/shortcuts sign --mode people-who-know-me --input ${unsignedBinary} --output ${signedShortcutFile}`;
 
 function receivedTime(value: string | null) {
   if (!value) return "尚未收到短信";
@@ -202,7 +202,7 @@ function SmsRecordingOptions({ preferences, iphoneAvailable, disabled, onChange 
       </label>
       {iphoneAvailable && <label className={mode === "iphone" ? "selected" : undefined}>
         <input type="radio" name="sms-mode" value="iphone" checked={mode === "iphone"} onChange={() => changeMode("iphone")} />
-        <span><strong>在 iPhone 确认</strong><small>符合条件的工行支出在 iPhone 上选分类，明确工资自动入账</small></span>
+        <span><strong>在 iPhone 确认</strong><small>符合条件的工行微信转账可先选类型，明确消费直接选分类，明确工资自动入账</small></span>
       </label>}
       <label className={mode === "review" ? "selected" : undefined}>
         <input type="radio" name="sms-mode" value="review" checked={mode === "review"} onChange={() => changeMode("review")} />
@@ -502,10 +502,10 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
             {iphoneMode ? <section className="sms-shortcut-setup" aria-labelledby="sms-category-shortcut-title">
               <h3 id="sms-category-shortcut-title">在 iPhone 上接入</h3>
               {categoryShortcutCompatible ? <>
-                <p className="sms-shortcut-intro">将分类确认快捷指令的源文件保存到 Mac 的「下载」，在终端签名。</p>
+                <p className="sms-shortcut-intro">新版支持先确认微信转账的用途。将源文件保存到 Mac 的「下载」，在终端签名。</p>
                 <a className="button secondary sms-shortcut-install" href={categoryShortcutDownload} download={categoryShortcutFile}>下载未签名快捷指令</a>
                 <div className="sms-copy-field"><code>{signCategoryShortcut}</code><button className="button secondary small" onClick={() => void copy(signCategoryShortcut, "签名命令已复制。")}><Copy size={14} />复制签名命令</button></div>
-                <p className="sms-shortcut-boundary">把 <code>{signedShortcutFile}</code> 传到 iPhone，从「文件」打开并添加，填入已有接入令牌。将「信息」自动化设为「立即运行」，传入收到的信息正文。同一发件人只绑定一条记账自动化，首次运行时在解锁状态下允许联网。</p>
+                <p className="sms-shortcut-boundary">把 <code>{signedShortcutFile}</code> 传到 iPhone，在「文件」里添加，填入已有接入令牌。更新原来的「信息」自动化，让它立即运行新版并传入短信正文。首次运行时在解锁状态下允许联网。</p>
               </> : <p className="sms-shortcut-intro">请使用为当前部署配置的分类确认快捷指令，并绑定「信息」自动化。</p>}
             </section> : <SmsShortcutSetup projectUrl={projectUrl} config={config} busy={busy} bankCode={selectedSetupBank} onBankChange={code => setSetupBank({ owner: userId, code })} onRefresh={() => void refreshInbox()} />}
             {!iphoneMode && !simpleTemplate && <details className="sms-guide"><summary><span><Smartphone size={17} />iPhone 配置步骤</span><ChevronDown size={16} /></summary><div>

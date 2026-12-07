@@ -16,6 +16,10 @@ PREFIX = "is.workflow.actions."
 LATER = "稍后处理"
 PRIMARY_ONLY = "只记一级"
 UNSPECIFIED = "未细分"
+EXPENSE = "消费支出"
+TRANSFER = "转账"
+TRANSFER_ONLY = "只记转账"
+TRANSACTION_KIND = {"Type": "Variable", "VariableName": "交易类型"}
 SUBCATEGORY = {"Type": "Variable", "VariableName": "待提交二级分类"}
 SUBMISSION_STATUS = {"Type": "Variable", "VariableName": "提交状态"}
 
@@ -54,6 +58,14 @@ def dictionary_fields(fields):
 
 def text_field(key, value):
     return {"WFKey": text_token(key), "WFItemType": 0, "WFValue": value}
+
+
+def post(name, url, headers, fields):
+    return action(
+        "downloadurl", WFURL=url, WFHTTPMethod="POST", WFHTTPHeaders=headers, ShowHeaders=True,
+        WFJSONValues=dictionary_fields([text_field(key, text_token("\ufffc", reference)) for key, reference in fields]),
+        UUID=action_id(name),
+    )
 
 
 def text_action(name, template, *references):
@@ -149,6 +161,37 @@ def recommendation_actions(taxonomy, suggested_category, suggested_subcategory, 
     ]
 
 
+def transfer_review_actions(url, headers, review, amount, merchant, pending_body, unverified_body):
+    source = (ROOT / "src/lib/transferDetails.ts").read_text(encoding="utf-8")
+    declared = re.search(r"^export const TRANSFER_PURPOSES = (\[[^\]]+\]) as const;", source, re.MULTILINE)
+    if declared is None:
+        raise ValueError("Could not read the MoneyTrail transfer purposes")
+    purposes = [*json.loads(declared[1]), TRANSFER_ONLY]
+    choices = action("list", WFItems=[*purposes, LATER], UUID=action_id("transfer purposes"))
+    choose_purpose = picker(
+        "transfer purpose", output(choices, "列表"),
+        text_token("转账 ¥\ufffc\n说明 \ufffc\n选择转账用途", amount, merchant),
+    )
+    purpose_match = match_text("allowed transfer purpose", alternatives(purposes), "\ufffc", output(choose_purpose, "所选项目"))
+    purpose = output(purpose_match, "匹配的文本")
+    confirm = post("confirm transfer", url, headers, (("p_review_token", review), ("p_purpose", purpose)))
+    confirmation_status = dictionary_value(output(confirm, "URL的内容"), "status", "transfer confirmation status")
+    status_text = text_action("transfer status text", "\ufffc", output(confirmation_status, "词典值"))
+    status = output(status_text, "文本")
+    success = text_token("✅ 转账已入账 ¥\ufffc（\ufffc）", amount, purpose)
+    return [
+        choices, choose_purpose, purpose_match, if_value("purpose chosen", purpose),
+        confirm, confirmation_status, status_text, if_value("transfer confirmed", status, "recorded"),
+        notification("transfer recorded", success, status),
+        branch("transfer confirmed", 1), if_value("transfer pending", status, "pending"),
+        notification("transfer still pending", pending_body, status),
+        branch("transfer pending", 1), notification("transfer unverified", unverified_body, status),
+        branch("transfer pending", 2), branch("transfer confirmed", 2),
+        branch("purpose chosen", 1), notification("transfer later", pending_body, SUBMISSION_STATUS),
+        branch("purpose chosen", 2),
+    ]
+
+
 def build():
     v4 = runpy.run_path(str(ROOT / "scripts/build-bank-shortcut.py"))
     source, _, updater = v4["V4_SOURCES"][0]
@@ -159,7 +202,8 @@ def build():
     prepare = deepcopy(baseline[8])
     prepare_params = prepare["WFWorkflowActionParameters"]
     endpoint = prepare_params["WFURL"].removesuffix("moneytrail_receive_sms")
-    prepare_params["WFURL"] = endpoint + "moneytrail_sms_beta_prepare_v2"
+    prepare_params["WFURL"] = endpoint + "moneytrail_sms_beta_prepare_v3"
+    headers = prepare_params["WFHTTPHeaders"]
     prepared = output(prepare, "URL的内容")
     review_token = dictionary_value(prepared, "review_token")
     # Shortcuts can treat a present dictionary key with an empty value as having a value.
@@ -173,6 +217,20 @@ def build():
     amount_value = output(amount, "词典值")
     merchant = dictionary_value(prepared, "merchant")
     merchant_value = output(merchant, "词典值")
+    choose_kind = dictionary_value(prepared, "choose_kind")
+    # The prefix keeps an empty flag testable without relying on Shortcuts' handling of empty dictionary values.
+    kind_flag_text = text_action("choose kind flag text", "flag:\ufffc", output(choose_kind, "词典值"))
+    kind_flag = output(kind_flag_text, "文本")
+    valid_kind_flag = match_text("valid choose kind flag", "flag:(?:yes)?", "\ufffc", kind_flag)
+    choose_kind_yes = match_text("choose kind yes", "flag:yes", "\ufffc", kind_flag)
+    kind_choices = action("list", WFItems=[EXPENSE, TRANSFER, LATER], UUID=action_id("transaction kinds"))
+    choose_transaction_kind = picker(
+        "transaction kind", output(kind_choices, "列表"),
+        text_token("支出 ¥\ufffc\n说明 \ufffc\n选择记账类型", amount_value, merchant_value),
+    )
+    default_expense = text_action("clear expense", EXPENSE)
+    expense_chosen = match_text("expense choice exact", re.escape(EXPENSE), "\ufffc", TRANSACTION_KIND)
+    transfer_chosen = match_text("transfer choice exact", f"flag:yes/{re.escape(TRANSFER)}", "\ufffc/\ufffc", kind_flag, TRANSACTION_KIND)
     saved_category = dictionary_value(prepared, "suggested_category")
     saved_subcategory = dictionary_value(prepared, "suggested_subcategory")
 
@@ -215,15 +273,9 @@ def build():
         "\ufffc/\ufffc", category, SUBCATEGORY,
     )
 
-    json_values = [
-        text_field(key, text_token("\ufffc", reference))
-        for key, reference in (("p_review_token", review), ("p_category", category), ("p_subcategory", SUBCATEGORY))
-    ]
-    confirm = action(
-        "downloadurl", WFURL=endpoint + "moneytrail_sms_beta_confirm_v2", WFHTTPMethod="POST",
-        WFHTTPHeaders=prepare_params["WFHTTPHeaders"], ShowHeaders=True,
-        WFJSONValues=dictionary_fields(json_values),
-        UUID=action_id("confirm"),
+    confirm = post(
+        "confirm", endpoint + "moneytrail_sms_beta_confirm_v2", headers,
+        (("p_review_token", review), ("p_category", category), ("p_subcategory", SUBCATEGORY)),
     )
     confirmation_status = dictionary_value(output(confirm, "URL的内容"), "status")
     status_text = text_action("confirmation status text", "\ufffc", output(confirmation_status, "词典值"))
@@ -245,8 +297,17 @@ def build():
         recorded_amount, recorded_category, recorded_subcategory, notification("automatic", automatic_body, SUBMISSION_STATUS),
         *baseline[14:16],
         review_token, review_match, category_depth, depth_text, depth_match,
-        if_value("review token", review), if_value("category depth", output(depth_match, "匹配的文本")),
-        amount, merchant, saved_category, saved_subcategory,
+        if_value("review token", review),
+        amount, merchant, choose_kind, kind_flag_text, valid_kind_flag,
+        if_value("valid kind flag", output(valid_kind_flag, "匹配的文本")),
+        choose_kind_yes, if_value("choose kind", output(choose_kind_yes, "匹配的文本")),
+        kind_choices, choose_transaction_kind,
+        set_variable(TRANSACTION_KIND["VariableName"], output(choose_transaction_kind, "所选项目")),
+        branch("choose kind", 1), default_expense,
+        set_variable(TRANSACTION_KIND["VariableName"], output(default_expense, "文本")), branch("choose kind", 2),
+        expense_chosen, if_value("expense chosen", output(expense_chosen, "匹配的文本")),
+        if_value("category depth", output(depth_match, "匹配的文本")),
+        saved_category, saved_subcategory,
         *recommendation_actions(taxonomy, output(saved_category, "词典值"), output(saved_subcategory, "词典值"), depth),
         choices, choose_category, category_match, if_value("category chosen", category),
         if_value("second level", depth, "secondary"),
@@ -264,6 +325,16 @@ def build():
         branch("category chosen", 2),
         branch("category depth", 1), notification("unknown category depth", pending_body, SUBMISSION_STATUS),
         branch("category depth", 2),
+        branch("expense chosen", 1), transfer_chosen,
+        if_value("transfer chosen", output(transfer_chosen, "匹配的文本")),
+        *transfer_review_actions(
+            endpoint + "moneytrail_sms_beta_confirm_transfer", headers, review, amount_value, merchant_value,
+            pending_body, unverified_body,
+        ),
+        branch("transfer chosen", 1), notification("kind later", pending_body, SUBMISSION_STATUS),
+        branch("transfer chosen", 2), branch("expense chosen", 2),
+        branch("valid kind flag", 1), notification("unknown kind flag", pending_body, SUBMISSION_STATUS),
+        branch("valid kind flag", 2),
         branch("review token", 1), baseline[16], branch("review token", 2),
         *baseline[17:],
     ]
