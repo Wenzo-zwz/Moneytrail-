@@ -12,7 +12,7 @@ const THREE_BANK_INSTALL='https://www.icloud.com/shortcuts/90ce49ad282d490481700
 const THREE_BANK_SOURCE='/Moneytrail-/shortcuts/moneytrail-three-bank-v1.unsigned.plist';
 const GENERAL_BANK_SOURCE='/Moneytrail-/shortcuts/moneytrail-general-bank-v2.unsigned.plist';
 const BANK_ACTIVITY_SOURCE='/Moneytrail-/shortcuts/moneytrail-bank-activity-v3.unsigned.plist';
-const SMS_CATEGORY_SOURCE='/Moneytrail-/shortcuts/moneytrail-bank-sms-category-beta.unsigned.plist';
+const SMS_CATEGORY_SOURCE='/Moneytrail-/shortcuts/moneytrail-bank-sms-category-beta.unsigned.plist?v=3';
 const THREE_BANKS=[{code:'abc',name:'农业银行'},{code:'boc',name:'中国银行'},{code:'ccb',name:'建设银行'}];
 const A='11111111-1111-4111-8111-111111111111',B='22222222-2222-4222-8222-222222222222';
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -128,14 +128,16 @@ async function iphoneCategoryInstallWorkflow(browser,app){
   const setup=page.getByRole('region',{name:'在 iPhone 上接入',exact:true});
   const source=setup.getByRole('link',{name:'下载未签名快捷指令',exact:true});
   assert.equal(await source.getAttribute('href'),SMS_CATEGORY_SOURCE);
-  assert.notEqual(await source.getAttribute('download'),null);
+  assert.equal(await source.getAttribute('download'),'MoneyTrail-SMS-Category-Beta-v3.unsigned.plist');
   assert.equal(await setup.locator('a[href*="icloud.com/shortcuts/"]').count(),0);
   const artifact=await page.request.get(app.origin+SMS_CATEGORY_SOURCE);
   assert.equal(artifact.status(),200);
-  assert.match(await artifact.text(),/moneytrail_sms_beta_prepare_v2/);
+  const sourceContents = await artifact.text();
+  assert.match(sourceContents,/moneytrail_sms_beta_prepare_v3/);
+  assert.match(sourceContents,/moneytrail_sms_beta_confirm_transfer/);
   await setup.getByRole('button',{name:'复制签名命令',exact:true}).click();
   assert.match(await page.evaluate(()=>window.__fixtureCopied),/plutil -convert binary1/);
-  assert.match(await page.evaluate(()=>window.__fixtureCopied),/shortcuts sign --mode anyone .*MoneyTrail-SMS-Category-Beta\.shortcut/);
+  assert.match(await page.evaluate(()=>window.__fixtureCopied),/shortcuts sign --mode people-who-know-me .*MoneyTrail-SMS-Category-Beta-v3\.shortcut/);
   await page.getByRole('button',{name:'同意转发并启用',exact:true}).click();
   const modal=page.getByRole('dialog',{name:'接入令牌，仅显示这一次'});
   await modal.waitFor();

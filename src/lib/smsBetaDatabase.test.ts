@@ -22,6 +22,7 @@ type Receipt = {
   suggested_category?: string;
   suggested_subcategory?: string;
   category_depth?: "primary" | "secondary";
+  choose_kind?: "yes" | "";
   category?: string;
   subcategory?: string;
 };
@@ -68,6 +69,14 @@ function prepareV2(token: string, message: string) {
 
 function confirmV2(token: string, category: string, subcategory: string) {
   return rpc<Receipt>("moneytrail_sms_beta_confirm_v2", [token, category, subcategory]);
+}
+
+function prepareV3(token: string, message: string) {
+  return rpc<Receipt>("moneytrail_sms_beta_prepare_v3", [token, message]);
+}
+
+function confirmTransfer(token: string, purpose: string | null) {
+  return rpc<Receipt>("moneytrail_sms_beta_confirm_transfer", [token, purpose]);
 }
 
 function setBetaRule(merchant: string, category: string | null, subcategory: string, autoRecord: boolean) {
@@ -357,6 +366,136 @@ it("sets iPhone confirmation for one account and keeps the original SMS entry po
   const beta = await prepareV2(token, await sms(undefined, "13.57"));
   expect(beta).toMatchObject({ category_depth: "secondary", status: "pending", review_token: expect.stringMatching(/^mt_sms_review_/) });
   expect((await ledger()).data.transactions).toHaveLength(1);
+});
+
+it.each(["primary", "secondary"] as const)("offers a kind choice before writing either outcome (%s)", async depth => {
+  const token = await rotate();
+  await setPreferences("iphone", depth);
+  const raw = await sms("转账财付通-微信转账", "1");
+  const staged = await prepareV3(token, raw);
+  expect(staged).toMatchObject({
+    accepted: true, status: "pending", choose_kind: "yes", amount: "1.00", category_depth: depth,
+    merchant: "转账财付通-微信转账", review_token: expect.stringMatching(/^mt_sms_review_[a-f0-9]{64}$/),
+  });
+  expect(await prepareV3(token, raw)).toMatchObject({ status: "duplicate", id: staged.id, choose_kind: "", review_token: "" });
+  expect(await prepareV2(token, raw)).toMatchObject({ status: "duplicate", id: staged.id, review_token: "" });
+  expect(await ledger()).toBeUndefined();
+  expect(await inbox()).toMatchObject([{ id: staged.id, status: "pending", raw_text: raw }]);
+  expect(JSON.stringify(await inbox())).not.toContain(staged.review_token);
+});
+
+it("records an explicit expense selection only once and cannot convert it on a later transfer request", async () => {
+  const token = await rotate();
+  await setPreferences("iphone", "secondary");
+  const staged = await prepareV3(token, await sms("转账财付通-微信转账", "1"));
+  expect(staged.choose_kind).toBe("yes");
+  expect(await confirmV2(staged.review_token, "食品酒水", "咖啡奶茶")).toEqual({ accepted: true, status: "recorded", id: staged.id });
+  const saved = await ledger();
+  expect(saved).toMatchObject({ revision: 1, data: { transactions: [{
+    id: `sms-${staged.id}`, kind: "expense", amountCents: 100, category: "食品酒水", subcategory: "咖啡奶茶",
+  }] } });
+  expect(await confirmV2(staged.review_token, "交通出行", "公共交通")).toMatchObject({ status: "recorded", id: staged.id });
+  expect(await confirmTransfer(staged.review_token, "代收代付")).toEqual(invalid);
+  expect(await ledger()).toEqual(saved);
+  expect(await inbox()).toMatchObject([{ id: staged.id, status: "recorded", raw_text: null }]);
+  expect(await rpc("moneytrail_sms_beta_list_rules", [], owner)).toEqual({ rules: [] });
+});
+
+it.each([
+  ["本人账户划转", "本人账户划转 · 转出"],
+  ["储蓄与投资", "储蓄与投资 · 存入"],
+  ["代收代付", "代收代付 · 代付"],
+  ["只记转账", "转出"],
+])("stores an outgoing transfer purpose %s without a second or opposite entry", async (purpose, subcategory) => {
+  const token = await rotate();
+  await setPreferences("iphone", "secondary");
+  const staged = await prepareV3(token, await sms("转账财付通-微信转账", "1"));
+  expect(staged.choose_kind).toBe("yes");
+  const recorded = { accepted: true, status: "recorded", id: staged.id };
+  expect(await confirmTransfer(staged.review_token, purpose)).toEqual(recorded);
+  const saved = await ledger();
+  expect(saved).toMatchObject({ revision: 1, data: { transactions: [{
+    id: `sms-${staged.id}`, kind: "transfer", amountCents: 100, category: "待分类", subcategory,
+  }] } });
+  expect(await confirmTransfer(staged.review_token, purpose)).toEqual(recorded);
+  expect(await confirmTransfer(staged.review_token, purpose === "只记转账" ? "代收代付" : "只记转账")).toEqual(invalid);
+  expect(await confirmV2(staged.review_token, "食品酒水", "咖啡奶茶")).toEqual(recorded);
+  expect(await ledger()).toEqual(saved);
+  expect(await inbox()).toMatchObject([{ id: staged.id, status: "recorded", raw_text: null }]);
+  expect(await rpc("moneytrail_sms_beta_list_rules", [], owner)).toEqual({ rules: [] });
+});
+
+it("retains ordinary category prompts and withholds the kind choice outside the verified outgoing iPhone case", async () => {
+  const token = await rotate();
+  for (const [mode, amount] of [["auto", "2"], ["review", "3"]] as const) {
+    await setPreferences(mode);
+    expect(await prepareV3(token, await sms("转账财付通-微信转账", amount))).toMatchObject({
+      status: "pending", choose_kind: "", review_token: "",
+    });
+  }
+  await setPreferences("iphone", "secondary");
+  const legacy = await prepareV2(token, await sms("转账财付通-微信转账", "4"));
+  expect(legacy).toMatchObject({ status: "pending", review_token: "" });
+  expect(legacy).not.toHaveProperty("choose_kind");
+  for (const raw of [
+    await sms("转账财付通-群收款", "5"),
+    await sms("转账财付通-微信转账", "6", -11),
+    await sms("转账财付通-微信转账", "7", 8 * 24 * 60),
+    (await sms("转账财付通-微信转账", "8")).replace("支出(", "工商银行收入("),
+  ]) {
+    expect(await prepareV3(token, raw)).toMatchObject({ status: "pending", choose_kind: "", review_token: "" });
+  }
+  const ordinary = await prepareV3(token, await sms(undefined, "9"));
+  expect(ordinary).toMatchObject({ status: "pending", choose_kind: "", category_depth: "secondary", review_token: expect.stringMatching(/^mt_sms_review_/) });
+  expect(await confirmTransfer(ordinary.review_token, "代收代付")).toEqual(invalid);
+  const ordinaryV2 = await prepareV2(token, await sms(undefined, "10"));
+  expect(ordinaryV2.review_token).toMatch(/^mt_sms_review_/);
+  expect(await confirmTransfer(ordinaryV2.review_token, "代收代付")).toEqual(invalid);
+  expect(await ledger()).toBeUndefined();
+  expect(await confirmV2(ordinary.review_token, "食品酒水", "咖啡奶茶")).toMatchObject({ status: "recorded", id: ordinary.id });
+});
+
+it.each(["expired", "rotated"] as const)("rejects malformed credentials, invalid purposes and a %s transfer capability", async state => {
+  const token = await rotate();
+  const otherToken = await rotate(other);
+  await setPreferences("iphone");
+  const staged = await prepareV3(token, await sms("转账财付通-微信转账"));
+  expect(staged.choose_kind).toBe("yes");
+  for (const credential of [token, otherToken, staged.id, staged.review_token.replace(/.$/, "z")]) {
+    expect(await confirmTransfer(credential, "本人账户划转")).toEqual(invalid);
+  }
+  for (const purpose of [null, "", "转入", "公益捐款", "代收代付 · 代收"]) {
+    expect(await confirmTransfer(staged.review_token, purpose)).toEqual(invalid);
+  }
+  if (state === "expired") {
+    await db.query("update moneytrail_private.sms_beta_reviews set expires_at=now()-interval '1 second' where inbox_id=$1", [staged.id]);
+  } else {
+    await rotate();
+    await expect(prepareV3(token, await sms("转账财付通-微信转账", "2"))).rejects.toMatchObject({ code: "42501" });
+  }
+  expect(await confirmTransfer(staged.review_token, "本人账户划转")).toEqual(invalid);
+  expect(await ledger(owner)).toBeUndefined();
+  expect(await ledger(other)).toBeUndefined();
+  expect(await inbox(owner)).toMatchObject([{ id: staged.id, status: "pending" }]);
+  expect(await inbox(other)).toEqual([]);
+});
+
+it("keeps a transfer choice pending when a similar ledger transfer is added after staging", async () => {
+  const token = await rotate();
+  await setPreferences("iphone");
+  const raw = await sms("转账财付通-微信转账", "1");
+  const staged = await prepareV3(token, raw);
+  expect(staged.choose_kind).toBe("yes");
+  const draft = (await inbox())[0].draft;
+  const transaction: Record<string, unknown> = { ...draft, id: "csv-transfer-1", kind: "transfer", source: "csv", category: "待分类", subcategory: "代收代付 · 代付" };
+  delete transaction.smsEvidence;
+  await rpc("save_moneytrail_ledger", [{ version: 1, transactions: [transaction], budgetCents: 0, billCheckedMonths: [] }, 0], owner);
+  const saved = await ledger();
+  const pending = { accepted: true, status: "pending", id: staged.id };
+  expect(await confirmTransfer(staged.review_token, "代收代付")).toEqual(pending);
+  expect(await confirmTransfer(staged.review_token, "代收代付")).toEqual(pending);
+  expect(await ledger()).toEqual(saved);
+  expect(await inbox()).toMatchObject([{ id: staged.id, raw_text: raw, status: "pending", warnings: expect.arrayContaining([expect.stringContaining("可能重复")]) }]);
 });
 
 it("recommends an existing merchant rule and records only a valid explicit secondary selection", async () => {
