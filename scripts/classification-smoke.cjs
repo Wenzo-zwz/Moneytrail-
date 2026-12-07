@@ -327,16 +327,21 @@ async function merchantMemoryWorkflow(browser) {
 async function smsMemoryWorkflow(browser) {
   const backend = mockBackend();
   const pendingId = "35000000-0000-4000-8000-000000000001";
-  backend.inboxes.get(OWNER).unshift({ id: pendingId, received_at: "2026-10-22T11:20:00Z", status: "pending", raw_text: "尾号xxxx卡10月22日19:20支出(支付宝-巷口体验馆(城东店))36.80元，余额xxxx元。【工商银行】", draft: { kind: "expense", amountCents: 3680, date: "2026-10-22T19:20", merchant: "支付宝-巷口体验馆(城东店)", category: "待分类", source: "sms", note: "" }, warnings: [], reason: null, transaction_id: null });
+  backend.inboxes.get(OWNER).unshift({ id: pendingId, received_at: "2026-10-22T11:20:00Z", status: "pending", raw_text: "尾号xxxx卡10月22日19:20支出(支付宝-巷口体验馆(城东店))36.80元，余额xxxx元。【工商银行】", draft: { kind: "expense", amountCents: 3680, date: "2026-10-22T19:20", merchant: "支付宝-巷口体验馆(城东店)", category: "待分类", source: "sms", note: "" }, warnings: [], reason: "请核对商户用途与分类。", transaction_id: null });
   const { page, context, errors } = await fixture(browser, backend, { width: 390 });
   try {
     await login(page);
     const card = page.locator(".sms-message").filter({ hasText: "支付宝-巷口体验馆(城东店)" });
     await card.getByRole("button", { name: "核对并记录", exact: true }).click();
-    assert.equal(await card.getByLabel("以后这家都这样分类").count(), 0);
+    const remember = card.getByRole("checkbox", { name: "以后这家都这样分类", exact: true });
+    assert.equal(await remember.isVisible(), true);
+    assert.equal(await remember.isEnabled(), false, "the rule waits for a category selection");
+    assert.equal(await remember.isChecked(), false);
+    assert.equal(await card.getByText("先选一个一级分类。", { exact: true }).getAttribute("id"), await remember.getAttribute("aria-describedby"));
     await card.getByRole("combobox", { name: /^分类/ }).selectOption("休闲娱乐");
     await fillCustomDetail(card, "公司活动");
-    assert.equal(await card.getByLabel("以后这家都这样分类").isChecked(), true);
+    assert.equal(await remember.isEnabled(), true);
+    assert.equal(await remember.isChecked(), true);
     await card.getByRole("button", { name: "确认并记入账本", exact: true }).click();
     await until(() => backend.inboxes.get(OWNER).find(item => item.id === pendingId).status === "recorded", "atomic SMS confirmation");
     const request = backend.requests.find(item => item.path.endsWith("moneytrail_sms_confirm_with_rule"));
@@ -357,10 +362,18 @@ async function smsMemoryWorkflow(browser) {
     assert.equal(await customDetail.count(), 0, "changing primary category closes a blank custom detail");
     assert.equal(await detail.inputValue(), "未细分");
     await detail.selectOption("日用品");
-    assert.equal(await group.getByLabel("以后这家都这样分类").count(), 0);
+    const groupRemember = group.getByRole("checkbox", { name: "以后这家都这样分类", exact: true });
+    assert.equal(await groupRemember.isVisible(), true);
+    assert.equal(await groupRemember.isEnabled(), false, "renaming a group cannot make it learnable");
+    assert.equal(await groupRemember.isChecked(), false);
+    const unreadable = page.locator(".sms-message.pending").filter({ hasText: "未能识别完整交易，请手动核对。" });
+    await unreadable.getByRole("button", { name: "核对并记录", exact: true }).click();
+    const unreadableRemember = unreadable.getByRole("checkbox", { name: "以后这家都这样分类", exact: true });
+    assert.equal(await unreadableRemember.isVisible(), true);
+    assert.equal(await unreadableRemember.isEnabled(), false);
     await noOverflow(page, "390px SMS memory confirmation");
     assert.deepEqual(errors, []); assert.deepEqual(backend.routeErrors, []);
-    passed("SMS explicit classification confirms with one atomic remember request; renamed group cannot teach");
+    passed("SMS review keeps the rule option visible, enables it for a concrete expense after classification and blocks ambiguous receipts");
   } finally { await context.close(); }
 }
 
@@ -400,6 +413,7 @@ async function prefilledSmsMemoryWorkflow(browser) {
       assert.equal(await card.getByLabel("二级分类（可选）", { exact: true }).inputValue(), subcategory);
       const remember = card.getByRole("checkbox", { name: "以后这家都这样分类", exact: true });
       await remember.waitFor();
+      assert.equal(await remember.isEnabled(), true);
       assert.equal(await remember.isChecked(), false, "the prefilled choice must require explicit opt-in");
       assert.equal(confirmations().length, index);
       assert.deepEqual(backend.rules.get(OWNER), []);
@@ -479,7 +493,9 @@ async function transferPurposeAndDonationWorkflow(browser) {
     assert.equal(await transferCard.getByLabel("资金方向", { exact: true }).inputValue(), "out");
     await transferCard.getByLabel("转账用途", { exact: true }).selectOption({ label: "代收代付" });
     assert.equal(await transferCard.getByLabel("资金方向", { exact: true }).locator("option:checked").innerText(), "代付");
-    assert.equal(await transferCard.getByRole("checkbox", { name: rememberName, exact: true }).count(), 0);
+    const transferRemember = transferCard.getByRole("checkbox", { name: rememberName, exact: true });
+    assert.equal(await transferRemember.isVisible(), true);
+    assert.equal(await transferRemember.isEnabled(), false);
     await transferCard.getByRole("button", { name: "确认并记入账本", exact: true }).click();
     await until(() => transfer.status === "recorded", "recording an outgoing transfer purpose");
     assert(confirmations()[0].path.endsWith("/moneytrail_sms_confirm"));
@@ -491,15 +507,20 @@ async function transferPurposeAndDonationWorkflow(browser) {
 
     const creditCard = await edit(credit);
     await selectDonation(creditCard);
-    assert.equal(await creditCard.getByRole("checkbox", { name: rememberName, exact: true }).count(), 0, "a credit cannot teach an outgoing donation rule");
+    const creditRemember = creditCard.getByRole("checkbox", { name: rememberName, exact: true });
+    assert.equal(await creditRemember.isVisible(), true);
+    assert.equal(await creditRemember.isEnabled(), false, "a credit cannot teach an outgoing donation rule");
     await creditCard.getByRole("button", { name: "收起核对", exact: true }).click();
     assert.equal(confirmations().length, 1);
     assert.deepEqual(backend.rules.get(OWNER), []);
 
     const donationCard = await edit(donation);
-    await selectDonation(donationCard);
     const remember = donationCard.getByRole("checkbox", { name: rememberName, exact: true });
     await remember.waitFor();
+    assert.equal(await remember.isEnabled(), false, "an unclassified transfer cannot teach a donation rule");
+    assert.equal(await donationCard.getByText("选「其他 → 公益捐款」后可勾选。", { exact: true }).isVisible(), true);
+    await selectDonation(donationCard);
+    assert.equal(await remember.isEnabled(), true);
     assert.equal(await remember.isChecked(), false, "a transfer-to-donation rule requires opt-in");
     await remember.check();
     await donationCard.getByRole("button", { name: "确认并记入账本", exact: true }).click();

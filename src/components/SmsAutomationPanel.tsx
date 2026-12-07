@@ -13,14 +13,14 @@ import type { CloudStore, CloudStoreState } from "../lib/cloudStore";
 import { incomeCategoryLabel } from "../lib/incomeCategories";
 import { refundCandidates } from "../lib/refundCandidates";
 import { SmsSetupError, applyPendingSms, confirmSms, dismissSms, fetchPendingSmsInbox, fetchSmsConfig, fetchSmsInbox, fetchSmsPreferences, previewPendingSms, revokeSmsToken, rotateSmsToken, setSmsMode, setSmsPreferences, type SmsConfig, type SmsDraft, type SmsInbox, type SmsInboxItem, type SmsPreferences } from "../lib/smsClient";
-import type { MerchantRule } from "../lib/merchantClassification";
+import { canRememberMerchant, merchantKey, type MerchantRule } from "../lib/merchantClassification";
 import type { SmsBankCode } from "../lib/smsBanks";
 import { canOfferMerchantMemory, canRememberExpenseMerchant } from "./merchantMemory";
 import { refreshSmsLedger } from "../lib/smsLedgerSync";
 import { isShortcutTemplateCompatible } from "../lib/shortcutTemplate";
 import TransferDetailsField from "./TransferDetailsField";
 import { inferTransferDirection, readTransferDetails, writeTransferDetails } from "../lib/transferDetails";
-import { canRememberOutgoingDonation } from "../lib/smsDonations";
+import { isDonationExpense, matchesOutgoingDonationReceipt } from "../lib/smsDonations";
 
 interface SmsAutomationPanelProps {
   client: SupabaseClient;
@@ -82,14 +82,26 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
     ? { ...item.draft, kind, merchant, category, subcategory, date, amountCents: parseAmount(amount) ?? 0 }
     : null;
   const draftForMemory = item.warnings.length === 0 ? adjustedDraft : null;
-  const canRememberDonation = Boolean(explicitChoice && item.draft && adjustedDraft
-    && item.reason === null && item.warnings.every(warning => warning === "支付渠道或转账用途不明确")
-    && canRememberOutgoingDonation(item.draft, adjustedDraft, item.raw_text));
+  const matchesDonationReceipt = Boolean(item.draft && adjustedDraft && item.reason === null
+    && item.warnings.every(warning => warning === "支付渠道或转账用途不明确")
+    && matchesOutgoingDonationReceipt(item.draft, adjustedDraft, item.raw_text));
+  const hasDonationCategory = adjustedDraft !== null && isDonationExpense(adjustedDraft);
+  const canRememberDonation = matchesDonationReceipt && hasDonationCategory && explicitChoice;
   const defaultRemember = !canRememberDonation && item.draft && draftForMemory
     ? canOfferMerchantMemory(item.draft, draftForMemory, explicitChoice) : false;
   const canRemember = canRememberDonation || defaultRemember || Boolean(item.reason === null && item.draft && draftForMemory
     && canRememberExpenseMerchant(item.draft, draftForMemory));
   const rememberSelected = remember ?? defaultRemember;
+  const rememberHintId = `sms-remember-hint-${item.id}`;
+  let rememberHint: string | undefined;
+  if (!canRemember) {
+    if (!item.draft) rememberHint = "短信未识别出具体商户。";
+    else if (kind !== "expense") rememberHint = "商户分类规则适用于消费支出。";
+    else if (matchesDonationReceipt) rememberHint = hasDonationCategory ? "已按捐款规则预填分类。" : "选「其他 → 公益捐款」后可勾选。";
+    else if (category === "待分类" && draftForMemory && item.draft.kind === "expense"
+      && canRememberMerchant(item.draft.merchant) && merchantKey(item.draft.merchant) === merchantKey(merchant)) rememberHint = "先选一个一级分类。";
+    else rememberHint = "这条短信暂不能保存商户规则，仍可核对入账。";
+  }
   const pending = item.status === "pending";
   const kindLabel = kinds.find(option => option.value === item.draft?.kind)?.label ?? "交易类型待核对";
   const amountPrefix = item.draft?.kind === "expense" ? "−" : item.draft?.kind === "income" || item.draft?.kind === "refund" ? "+" : "";
@@ -154,7 +166,14 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
           <DetailField key={original?.id ?? ""} category={original?.category ?? category} value={original ? original.subcategory : subcategory} onChange={value => { setExplicitChoice(true); setRemember(null); setSubcategory(value); }} disabled={busy || Boolean(original)} />
         </>}
         {original?.platform && <p className="sms-form-hint">消费平台 {original.platform}</p>}
-        {canRemember && <label className="sms-remember"><input type="checkbox" checked={rememberSelected} onChange={event => setRemember(event.target.checked)} disabled={busy} />以后这家都这样分类</label>}
+        <div className="sms-review-remember">
+          <label className="sms-remember">
+            <input type="checkbox" checked={canRemember && rememberSelected} onChange={event => setRemember(event.target.checked)}
+              disabled={busy || !canRemember} aria-describedby={rememberHint ? rememberHintId : undefined} />
+            以后这家都这样分类
+          </label>
+          {rememberHint && <p className="sms-form-hint" id={rememberHintId}>{rememberHint}</p>}
+        </div>
         <label>备注<input type="text" autoComplete="off" maxLength={2000} value={note} onChange={event => setNote(event.target.value)} disabled={busy} /></label>
         {kind === "transfer" && <p className="sms-form-hint">转账仅保留流水。</p>}
         {!item.draft && <p className="sms-form-hint">未能自动识别这条短信，请对照原文选择交易类型、逐项填写后再确认。支出付款详情也可用截图记账补录；先核对已有记录，避免重复。</p>}
