@@ -79,7 +79,7 @@ function confirmTransfer(token: string, purpose: string | null) {
   return rpc<Receipt>("moneytrail_sms_beta_confirm_transfer", [token, purpose]);
 }
 
-function setBetaRule(merchant: string, category: string | null, subcategory: string, autoRecord: boolean) {
+function setBetaRule(merchant: string, category: string | null, subcategory: string | null, autoRecord: boolean) {
   return rpc<{ rules: BetaRule[] }>("moneytrail_sms_beta_set_rule", [merchant, category, subcategory, autoRecord], owner);
 }
 
@@ -180,6 +180,78 @@ it("remembers only the confirmed outgoing donation payee and requires an explici
   await expect(apply([{ id: next.id, draft }])).rejects.toThrow(/preview has changed/);
   await setBetaRule("青少年公积金", "其他", "公益捐款", false);
   expect((await preview()).items.find(item => item.id === next.id)?.eligible).toBe(false);
+});
+
+it("remembers a confirmed foundation payment by its full payee and leaves matching donations pending until review", async () => {
+  const payee = "上海联劝公益基金会";
+  const merchant = `缴费财付通-${payee}`;
+  const donation = { kind: "expense", category: "其他", subcategory: "公益捐款" };
+  const token = await rotate();
+  await setPreferences("iphone", "secondary");
+  const first = await prepareV3(token, await sms(merchant, "1"));
+  const older = await prepareV3(token, await sms(merchant, "2", 2));
+  const consent = await prepareV3(token, await sms(merchant, "3"));
+  expect(first).toMatchObject({ status: "pending", choose_kind: "", review_token: "" });
+  expect(await ledger()).toBeUndefined();
+  const receipt = async (id: string) => (await inbox()).find(item => item.id === id)!;
+  const original = await receipt(first.id);
+  expect(original).toMatchObject({
+    draft: { kind: "expense", merchant, category: "待分类", amountCents: 100 },
+    warnings: ["支付渠道或转账用途不明确"],
+  });
+  const confirmDonation = (id: string, draft: Record<string, unknown>, remember: boolean) =>
+    rpc("moneytrail_sms_confirm_with_rule", [id, draft, remember], owner);
+  const rules = () => rpc("moneytrail_sms_beta_list_rules", [], owner);
+  const preview = () => rpc<{ items: { id: string; eligible: boolean; draft: Record<string, unknown> }[] }>("moneytrail_sms_preview_pending", [], owner);
+  const apply = (items: { id: string; draft: Record<string, unknown> }[]) => rpc("moneytrail_sms_apply_pending", [JSON.stringify(items)], owner);
+  await expect(confirmDonation(first.id, { ...original.draft, ...donation }, false)).resolves.toMatchObject({ status: "recorded" });
+  expect(await rules()).toEqual({ rules: [] });
+  expect((await preview()).items.find(item => item.id === older.id)?.eligible).toBe(false);
+
+  const draft = { ...(await receipt(consent.id)).draft, ...donation };
+  for (const edit of [
+    { merchant: "缴费财付通-上海其他公益基金会" },
+    { amountCents: 301 },
+    { date: "2000-01-01 00:00" },
+    { subcategory: "数码" },
+  ]) {
+    await expect(confirmDonation(consent.id, { ...draft, ...edit }, true)).rejects.toThrow(/cannot establish/);
+  }
+  await expect(confirmDonation(consent.id, draft, true)).resolves.toMatchObject({ status: "recorded" });
+  expect(await rules()).toEqual({ rules: [{ merchant: payee, category: "其他", subcategory: "公益捐款", auto_record: false }] });
+
+  await setPreferences("auto");
+  const later = await prepareV3(token, await sms(`缴费微信支付-${payee}`, "4"));
+  expect(later).toMatchObject({ status: "pending", choose_kind: "", review_token: "" });
+  expect(await receipt(later.id)).toMatchObject({ status: "pending", draft: donation });
+  const distinct = await prepareV3(token, await sms("缴费财付通-上海其他公益基金会", "5"));
+  expect(await receipt(distinct.id)).toMatchObject({ status: "pending", draft: { category: "待分类" } });
+  for (const [blocked, amount] of [
+    [`缴费财付通-${payee}AA收款`, "6"],
+    ["缴费财付通-沪深指数基金申购", "7"],
+    [`缴费财付通-${payee}申购`, "10"],
+    ["缴费财付通-公益基金会", "11"],
+    [`缴费财付通${payee}`, "12"],
+    [`缴费支付宝-${payee}`, "13"],
+  ]) {
+    const staged = await prepareV3(token, await sms(blocked, amount));
+    await expect(confirmDonation(staged.id, { ...(await receipt(staged.id)).draft, ...donation }, true)).rejects.toThrow(/cannot establish/);
+  }
+  const batch = (await preview()).items.filter(item => item.eligible);
+  expect(batch.map(item => item.id).sort()).toEqual([older.id, later.id].sort());
+  expect(batch.every(item => item.draft.subcategory === "公益捐款")).toBe(true);
+  expect((await ledger()).data.transactions).toHaveLength(2);
+  expect(await apply(batch.map(({ id, draft }) => ({ id, draft })))).toMatchObject({ recorded_count: 2 });
+  expect((await ledger()).data.transactions.map(item => item.subcategory)).toEqual(Array(4).fill("公益捐款"));
+
+  const next = await prepareV3(token, await sms(merchant, "8"));
+  const nextPreview = (await preview()).items.find(item => item.id === next.id)!;
+  expect(nextPreview.eligible).toBe(true);
+  expect(await setBetaRule(payee, null, null, false)).toEqual({ rules: [] });
+  await expect(apply([{ id: next.id, draft: nextPreview.draft }])).rejects.toThrow(/preview has changed/);
+  expect((await preview()).items.find(item => item.id === next.id)?.eligible).toBe(false);
+  const afterRemoval = await prepareV3(token, await sms(merchant, "9"));
+  expect(await receipt(afterRemoval.id)).toMatchObject({ status: "pending", draft: { category: "待分类" } });
 });
 
 it("keeps the reviewed transfer purpose and direction in the account ledger", async () => {
