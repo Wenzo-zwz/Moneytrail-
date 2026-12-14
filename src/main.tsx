@@ -3,9 +3,10 @@ import ReactDOM from "react-dom/client";
 import { registerSW } from "virtual:pwa-register";
 import AccountApp from "./AccountApp";
 import AppUpdateNotice from "./components/AppUpdateNotice";
-import { announceAppUpdate, appUpdater, checkRegisteredUpdate } from "./lib/appUpdate";
+import { appUpdater, checkRegisteredUpdate } from "./lib/appUpdate";
 import { initializeScreenshotIntake } from "./lib/screenshotIntake";
 import "./styles.css";
+import "./daily.css";
 import "./auth.css";
 import "./admin.css";
 import "./sms.css";
@@ -25,7 +26,7 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
     activated = true;
     // Late activation after a failed attempt must preserve any new form input.
     if (requested && !applySignal?.aborted) window.location.reload();
-    else announceAppUpdate();
+    else appUpdater.announce("activated");
   }
   // Workbox can label a second rapid update as external; native controller
   // changes still identify its activation. The first install is not an update.
@@ -36,7 +37,7 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
   });
   const updateWorker = registerSW({
     immediate: true,
-    onNeedRefresh: announceAppUpdate,
+    onNeedRefresh: () => appUpdater.announce(),
     onNeedReload: activatedUpdate,
   });
   appUpdater.configure({ check: async () => {

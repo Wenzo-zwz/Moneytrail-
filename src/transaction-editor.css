@@ -1,0 +1,64 @@
+.modal:has(.transaction-editor) {
+  max-width: 100%;
+  scroll-padding-block: 80px calc(85px + env(safe-area-inset-bottom));
+}
+.modal:has(.transaction-editor) .modal-header { padding-block: 10px; }
+.transaction-editor .modal-body { padding-block: 18px 10px; }
+.transaction-editor .transaction-main-fields {
+  grid-template-columns: minmax(0, 1fr) clamp(90px, 30%, 150px);
+  gap: 14px 12px;
+}
+.transaction-editor .form-field { gap: 6px; }
+.transaction-editor .form-field.full { grid-column: 1 / -1; }
+.transaction-editor .form-field label { color: var(--muted); font-size: 13px; }
+.transaction-editor .form-field > :is(input, textarea, select) { padding: 9px 11px; font-size: 16px; }
+.transaction-editor .transaction-editor-categories {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.transaction-editor-categories > :only-child { grid-column: 1 / -1; }
+.transaction-editor .transaction-editor-categories:has(input) { grid-template-columns: minmax(0, 1fr); }
+.transaction-editor #tx-kind, .transaction-editor #tx-amount { height: 54px; }
+.transaction-editor #tx-amount {
+  font-size: clamp(25px, 7vw, 30px);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.025em;
+  color: var(--accent);
+  caret-color: var(--champagne);
+}
+.transaction-editor #tx-amount[data-long=true] { font-size: clamp(16px, 4.7vw, 24px); }
+.transaction-editor #tx-amount:focus { outline: 2px solid var(--champagne); outline-offset: -2px; }
+.transaction-editor #tx-amount[aria-invalid=true] { border-color: var(--coral); }
+.transaction-editor #tx-amount-error { margin: -6px 0 0; font-size: 13px; }
+.merchant-shortcuts {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.merchant-shortcuts button {
+  flex: none;
+  max-width: min(12em, 85%);
+  min-width: 44px;
+  min-height: 44px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: rgb(217 194 152 / 8%);
+  color: #ebd7b8;
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.merchant-shortcuts button:focus-visible { outline-offset: -2px; }
+.merchant-shortcuts button:hover, .merchant-shortcuts button:active { background: rgb(217 194 152 / 17%); }
+.merchant-shortcuts button[aria-current=true] { box-shadow: inset 0 0 0 1px var(--champagne); }
+.transaction-editor .sms-remember { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.transaction-editor #tx-note { min-height: 80px; }
+.transaction-editor .transaction-editor-footer { padding-block: 12px; }
+@media (max-width: 374px) {
+  .transaction-editor .transaction-editor-categories { grid-template-columns: minmax(0, 1fr); }
+}

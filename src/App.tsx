@@ -24,11 +24,19 @@ import {
   FileText,
   Home,
   LayoutDashboard,
-  Layers3,
+  BookOpen,
+  BusFront,
+  CircleDashed,
+  Gift,
+  Heart,
+  HeartPulse,
+  Inbox,
+  Popcorn,
+  Smartphone,
+  Tags,
   List,
   Pencil,
   Plus,
-  Search,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -51,6 +59,9 @@ import {
   type TransactionKind,
   type Source,
 } from "./lib/ledger";
+import OverviewBill from "./components/OverviewBill";
+import LedgerList, { LedgerActions } from "./components/LedgerList";
+import { initialFilter, type LedgerFilter } from "./lib/dailyLedger";
 import { parseCsv, parseSms } from "./lib/parsers";
 import {
   emptyData,
@@ -67,6 +78,8 @@ import { EXPENSE_DETAILS } from "./lib/expenseCategories";
 import TransferDetailsField from "./components/TransferDetailsField";
 import { readTransferDetails, transferDirectionLabel } from "./lib/transferDetails";
 import { canOfferMerchantMemory } from "./components/merchantMemory";
+import { frequentMerchants } from "./lib/frequentMerchants";
+import "./transaction-editor.css";
 import AppUpdateSettings from "./components/AppUpdateSettings";
 import QuickStartSettings from "./components/QuickStartSettings";
 import AlipayScreenshotCapture from "./components/AlipayScreenshotCapture";
@@ -175,15 +188,19 @@ function displayMonth(month: string) {
 function messageOf(error: unknown) {
   return error instanceof Error ? error.message : "操作未完成，请重试。";
 }
-function categoryIcon(category: string) {
-  return category === "食品酒水"
-    ? Coffee
-    : category === "衣着与美妆"
-      ? ShoppingBag
-      : category === "居住与家用"
-        ? Home
-        : Wallet;
-}
+const categoryIcons: Record<string, typeof Coffee> = {
+  食品酒水: Coffee,
+  衣着与美妆: ShoppingBag,
+  居住与家用: Home,
+  交通出行: BusFront,
+  休闲娱乐: Popcorn,
+  医疗保健: HeartPulse,
+  学习培训: BookOpen,
+  人情往来: Gift,
+  通讯: Smartphone,
+  待分类: CircleDashed,
+};
+
 function amountText(t: DraftTransaction) {
   return `${t.kind === "expense" ? "−" : t.kind === "transfer" ? "" : "+"}${formatMoney(t.amountCents)}`;
 }
@@ -271,9 +288,19 @@ function TransactionEditor({
     initial.amountCents ? (initial.amountCents / 100).toFixed(2) : "",
   );
   const [error, setError] = useState("");
+  const [amountError, setAmountError] = useState(false);
+  const amountInput = useRef<HTMLInputElement>(null);
   const [explicitChoice, setExplicitChoice] = useState(initialRemember !== undefined);
   const [remember, setRemember] = useState(initialRemember ?? true);
   const automaticMerchant = useRef<string | null>(null);
+  const [shortcutKey, setShortcutKey] = useState("");
+  const manualEntry = isNew && initial.source === "manual" && !initial.amountCents && !initial.merchant;
+  const shortcuts = useMemo(() => manualEntry ? frequentMerchants(transactions, initial.date) : [],
+    [manualEntry, transactions, initial.date]);
+  useEffect(() => {
+    // React's autoFocus may run before the native dialog opens.
+    if (manualEntry) amountInput.current?.focus();
+  }, [manualEntry]);
   const canRemember = canLearn && canOfferMerchantMemory(memoryOriginal, draft, explicitChoice, isNew);
   function withPersonalCategory(next: DraftTransaction) {
     if (!isNew || explicitChoice || next.kind !== "expense") return next;
@@ -289,6 +316,13 @@ function TransactionEditor({
   function changeKind(kind: TransactionKind) {
     if (kind === draft.kind) return;
     const next = { ...draft, kind };
+    if (shortcutKey) {
+      setShortcutKey("");
+      if (!explicitChoice) {
+        next.category = initial.category;
+        delete next.subcategory;
+      }
+    }
     if (kind === "income") {
       next.category = "其他";
       next.subcategory = incomeCategoryLabel();
@@ -304,10 +338,13 @@ function TransactionEditor({
     e.preventDefault();
     const cents = parseAmount(amount);
     if (cents === null) {
-      setError("请输入大于 0 的人民币金额，最多两位小数。");
+      setAmountError(true);
+      amountInput.current?.focus();
       return;
     }
-    const classified = withPersonalCategory(draft);
+    // A shortcut already resolved the rule visible at selection time. A later sync
+    // must not silently change the classification at submission.
+    const classified = shortcutKey ? draft : withPersonalCategory(draft);
     const next = normalizeTransactionCategory({
       ...classified,
       amountCents: cents,
@@ -325,22 +362,51 @@ function TransactionEditor({
     if (onSave(next, canRemember && remember, explicitChoice)) onClose();
   }
   const categoryField = (
-    <div className="form-field full">
-      <label htmlFor="tx-category">一级分类</label>
-      <select id="tx-category" value={draft.category} onChange={(e) => {
-        setExplicitChoice(true);
-        automaticMerchant.current = null;
-        setDraft({ ...draft, category: e.target.value, subcategory: "未细分" });
-      }}>
-        {CATEGORIES.map(category => <option key={category}>{category}</option>)}
-      </select>
+    <div className="form-field full transaction-editor-categories">
+      <div className="form-field">
+        <label htmlFor="tx-category">一级分类</label>
+        <select id="tx-category" value={draft.category} onChange={(e) => {
+          setExplicitChoice(true);
+          automaticMerchant.current = null;
+          setDraft({ ...draft, category: e.target.value, subcategory: "未细分" });
+        }}>
+          {CATEGORIES.map(category => <option key={category}>{category}</option>)}
+        </select>
+      </div>
+      {EXPENSE_DETAILS[draft.category] && <DetailField
+        key={draft.linkedTransactionId ?? ""}
+        category={draft.category}
+        value={draft.subcategory}
+        onChange={subcategory => {
+          setExplicitChoice(true);
+          automaticMerchant.current = null;
+          setDraft({ ...draft, subcategory });
+        }}
+      />}
     </div>
   );
   return (
     <Modal title={title} onClose={onClose}>
       <form className="transaction-editor" onSubmit={submit}>
         <div className="modal-body">
-          <div className="form-grid">
+          <div className="form-grid transaction-main-fields">
+            <div className="form-field">
+              <label htmlFor="tx-amount">金额（元）</label>
+              <input
+                id="tx-amount"
+                ref={amountInput}
+                autoFocus
+                inputMode="decimal"
+                placeholder="0.00"
+                required
+                value={amount}
+                data-long={amount.length > 8}
+                onChange={(e) => { setAmount(e.target.value); setAmountError(false); }}
+                aria-invalid={amountError}
+                aria-describedby={amountError ? "tx-amount-error" : undefined}
+                maxLength={16}
+              />
+            </div>
             <div className="form-field">
               <label htmlFor="tx-kind">类型</label>
               <select
@@ -350,24 +416,12 @@ function TransactionEditor({
               >
                 {Object.entries(KIND_NAMES).map(([k, v]) => (
                   <option key={k} value={k}>
-                    {v}
+                    {k === "transfer" ? "转账" : v}
                   </option>
                 ))}
               </select>
             </div>
-            <div className="form-field">
-              <label htmlFor="tx-amount">金额（元）</label>
-              <input
-                id="tx-amount"
-                autoFocus
-                inputMode="decimal"
-                placeholder="0.00"
-                required
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                maxLength={16}
-              />
-            </div>
+            {amountError && <p id="tx-amount-error" className="form-field full text-danger" role="alert">金额需大于 0，最多两位小数。</p>}
             <div className="form-field full">
               <label htmlFor="tx-merchant">商户 / 对方</label>
               <input
@@ -378,13 +432,30 @@ function TransactionEditor({
                 value={draft.merchant}
                 onChange={(e) => {
                   const merchant = e.target.value;
-                  if (!explicitChoice && automaticMerchant.current && merchantKey(merchant) !== automaticMerchant.current) {
+                  const appliedKey = automaticMerchant.current || shortcutKey;
+                  if (!explicitChoice && appliedKey && merchantKey(merchant) !== appliedKey) {
                     automaticMerchant.current = null;
+                    setShortcutKey("");
                     setDraft({ ...draft, merchant, category: initial.category, subcategory: initial.subcategory });
                   } else setDraft({ ...draft, merchant });
                 }}
-                onBlur={() => applyPersonalCategory(draft)}
+                onBlur={() => { if (!shortcutKey) applyPersonalCategory(draft); }}
               />
+              {shortcuts.length > 0 && draft.kind === "expense" && !explicitChoice && (!draft.merchant.trim() || shortcutKey) && (
+                <div className="merchant-shortcuts" role="group" aria-label="常用商户">
+                  {shortcuts.map(shortcut => (
+                    <button type="button" key={shortcut.merchant} title={shortcut.merchant}
+                      aria-current={draft.merchant === shortcut.merchant || undefined}
+                      onClick={() => {
+                        automaticMerchant.current = null;
+                        setShortcutKey(merchantKey(shortcut.merchant));
+                        setDraft(withPersonalCategory({ ...draft, ...shortcut }));
+                      }}>
+                      {shortcut.merchant}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="form-field full">
               <label htmlFor="tx-date">发生时间</label>
@@ -417,18 +488,6 @@ function TransactionEditor({
           <details className="transaction-editor-details">
             <summary>更多信息</summary>
             <div className="form-grid">
-              {(draft.kind === "expense" || draft.kind === "refund") && EXPENSE_DETAILS[draft.category] && (
-                <div className="form-field full"><DetailField
-                  key={draft.linkedTransactionId ?? ""}
-                  category={draft.category}
-                  value={draft.subcategory}
-                  onChange={subcategory => {
-                    setExplicitChoice(true);
-                    automaticMerchant.current = null;
-                    setDraft({ ...draft, subcategory });
-                  }}
-                /></div>
-              )}
               <div className="form-field full">
                 <label htmlFor="tx-note">备注（可选）</label>
                 <textarea id="tx-note" rows={2} maxLength={1000} value={draft.note}
@@ -466,10 +525,12 @@ function TransactionEditor({
 
 function TransactionRow({
   transaction: t,
+  grouped,
   onEdit,
   onDelete,
 }: {
   transaction: Transaction;
+  grouped: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -478,21 +539,25 @@ function TransactionRow({
       ? ArrowDownLeft
       : t.kind === "transfer"
         ? CreditCard
-        : categoryIcon(t.category);
+        : t.kind === "income" ? Wallet
+        : t.subcategory === "公益捐款" ? Heart : categoryIcons[t.category] ?? Wallet;
   const transfer = t.kind === "transfer" ? readTransferDetails(t.subcategory) : null;
   const direction = transfer?.direction ? transferDirectionLabel(transfer.direction, transfer.purpose) : undefined;
   const legacyTransferCategory = transfer && [t.category !== "待分类" && t.category,
     !transfer.purpose && !direction && t.subcategory !== "未细分" && t.subcategory].filter(Boolean).join(" · ");
+  const detail = !transfer && t.kind !== "income" && t.subcategory && t.subcategory !== "未细分" ? t.subcategory : null;
   const category = t.kind === "income" ? incomeCategoryLabel(t.subcategory) : transfer ? [transfer.purpose || "转账", direction].filter(Boolean).join(" · ")
-    : [t.category, t.subcategory !== "未细分" && t.subcategory].filter(Boolean).join(" · ");
+    : detail || t.category;
   const kind = t.kind === "refund" ? KIND_NAMES.refund : undefined;
   return (
     <details className="transaction-entry">
       <summary className="transaction-row">
-        <span className="transaction-icon" aria-hidden="true"><Icon size={19} /></span>
+        <span className="transaction-icon" data-kind={t.kind} data-category={t.category} aria-hidden="true"><Icon size={19} /></span>
         <span className="transaction-main">
           <span className="transaction-title">{t.merchant}</span>
-          <span className="transaction-meta">{[t.date.replace("T", " ").slice(5), kind, category].filter(Boolean).join(" · ")}</span>
+          <span className="transaction-meta">
+            {[grouped ? t.date.slice(11) : t.date.replace("T", " ").slice(5), kind].filter(Boolean).join(" · ")} · {detail && <span className="transaction-parent">{t.category} · </span>}{category}
+          </span>
         </span>
         <span className={`transaction-amount ${t.kind === "refund" || t.kind === "income" ? "text-success" : t.kind === "transfer" ? "text-muted" : ""}`}>
           {amountText(t)}
@@ -517,27 +582,6 @@ function TransactionRow({
         </div>
       </div>
     </details>
-  );
-}
-
-function Empty({
-  title,
-  children,
-  action,
-}: {
-  title: string;
-  children: ReactNode;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="empty-state">
-      <div className="empty-icon">
-        <Layers3 size={28} />
-      </div>
-      <h3 className="empty-title">{title}</h3>
-      <div className="empty-copy">{children}</div>
-      {action}
-    </div>
   );
 }
 
@@ -577,9 +621,7 @@ export default function App({
   const calendarMonth = useRef(month);
   const [toast, setToast] = useState("");
   const [notice, setNotice] = useState("");
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("全部");
-  const [kindFilter, setKindFilter] = useState("全部");
+  const [filter, setFilter] = useState(initialFilter);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [editor, setEditor] = useState<{
     draft: DraftTransaction;
@@ -590,7 +632,7 @@ export default function App({
   const [budgetOpen, setBudgetOpen] = useState(false);
   const [reviewEditor, setReviewEditor] = useState<{ annualYear: number } | { baseMonth: string } | null>(null);
   const annualBudgets = data.annualBudgets ?? EMPTY_ANNUAL_BUDGETS;
-  const today = localNow().slice(0, 10);
+  const [today, setToday] = useState(() => localNow().slice(0, 10));
   const [screenshotSetupOpen, setScreenshotSetupOpen] = useState(false);
   const [budgetInput, setBudgetInput] = useState("");
   const [captureMode, setCaptureMode] = useState<"sms" | "csv" | "screenshot">("sms");
@@ -633,18 +675,11 @@ export default function App({
         .sort((a, b) => b.date.localeCompare(a.date)),
     [data.transactions, month],
   );
-  const filtered = monthTransactions.filter(
-    (t) =>
-      (category === "全部" || t.category === category) &&
-      (kindFilter === "全部" || t.kind === kindFilter
-        || (kindFilter === "spending" && (t.kind === "expense" || t.kind === "refund"))) &&
-      `${t.merchant} ${t.note} ${t.kind === "income" ? incomeCategoryLabel(t.subcategory) : `${t.kind === "transfer" ? "转账 " : ""}${t.category} ${t.subcategory || "未细分"} ${t.platform || ""}`}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
   useEffect(() => {
     function followCalendarMonth() {
-      const next = currentMonth();
+      const day = localNow().slice(0, 10);
+      setToday(day);
+      const next = day.slice(0, 7);
       const previous = calendarMonth.current;
       if (next === previous) return;
       calendarMonth.current = next;
@@ -665,12 +700,16 @@ export default function App({
     const timer = setTimeout(() => setToast(""), 4500);
     return () => clearTimeout(timer);
   }, [toast]);
+  const editing = useRef(false);
+  useEffect(() => {
+    editing.current = Boolean(editor || budgetOpen || reviewEditor || previews.length || incomingScreenshot);
+  }, [editor, budgetOpen, reviewEditor, previews.length, incomingScreenshot]);
   useEffect(() => {
     function sync() {
       const loaded = loadData();
       setData(loaded.data);
       setRecoveryError(loaded.error ?? "");
-      setNotice(cloudMode ? "账目已从云端或另一页面更新，请检查正在编辑的内容。" : "账目已与此设备的另一个页面同步，请检查正在编辑的内容。");
+      if (editing.current) setNotice(cloudMode ? "账目已从云端或另一页面更新，请检查正在编辑的内容。" : "账目已与此设备的另一个页面同步，请检查正在编辑的内容。");
     }
     return store.subscribe(sync);
   }, [store, cloudMode]);
@@ -1094,23 +1133,29 @@ export default function App({
     setNotice("");
     window.scrollTo({ top: 0, behavior: "instant" });
   }
-  function reviewUnclassified() {
-    setQuery("");
-    setCategory("待分类");
-    setKindFilter("spending");
-    setFiltersOpen(true);
+  function openLedger(options: Partial<LedgerFilter> = {}) {
+    setFilter({ ...initialFilter, ...options });
+    setFiltersOpen(Boolean(options.category || options.kind));
     navigate("transactions");
+  }
+  function reviewUnclassified() {
+    openLedger({ category: "待分类", kind: "spending" });
+  }
+  function chooseMonth(next: string) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next) || next < "2000-01" || next > "2199-12") return;
+    if (filter.allMonths) setFilter({ ...filter, allMonths: false });
+    setMonth(next);
   }
   const row = (t: Transaction) => (
     <TransactionRow
       key={t.id}
       transaction={t}
+      grouped={page === "transactions"}
       onEdit={() => setEditor({ draft: t, id: t.id })}
       onDelete={() => deleteTransaction(t)}
     />
   );
   const selectedCount = previews.filter((p) => p.selected).length;
-  const filtersActive = category !== "全部" || kindFilter !== "全部";
   const isChecked = data.billCheckedMonths.includes(month);
   const activeNavPage = page === "capture" ? "transactions" : page;
 
@@ -1163,15 +1208,25 @@ export default function App({
       </aside>
       <main className="main-content">
         <header className="page-header" data-page={page}>
-          <h1 className="page-title">{PAGE_TITLES[page]}</h1>
+          <div className="page-label">
+            <h1 className="page-title">{PAGE_TITLES[page]}</h1>
+            {(page === "overview" || page === "transactions" || page === "review") && month !== today.slice(0, 7)
+              && <button className="button small ghost reset-month" type="button" onClick={() => chooseMonth(today.slice(0, 7))}>回到本月</button>}
+          </div>
           {(page === "overview" || page === "transactions" || page === "review") && (
-            <div className="month-picker">
-              <button aria-label="上个月" onClick={() => setMonth(shiftMonth(month, -1))}><ChevronLeft size={17} /></button>
-              <label className="sr-only" htmlFor="month">查看月份</label>
-              <input id="month" type="month" value={month} min="2000-01" max="2199-12" onChange={(e) => {
-                if (/^\d{4}-\d{2}$/.test(e.target.value)) setMonth(e.target.value);
-              }} />
-              <button aria-label="下个月" onClick={() => setMonth(shiftMonth(month, 1))}><ChevronRight size={17} /></button>
+            <div className="month-controls">
+              <div className="month-picker">
+                <button aria-label="上个月" disabled={month <= "2000-01"} onClick={() => chooseMonth(shiftMonth(month, -1))}><ChevronLeft size={17} /></button>
+                <label className="month-field">
+                  <span aria-hidden="true">{displayMonth(month)} <ChevronDown size={14} /></span>
+                  <input id="month" aria-label="查看月份" type="month" value={month} min="2000-01" max="2199-12"
+                    onChange={e => chooseMonth(e.target.value)} />
+                </label>
+                <button aria-label="下个月" disabled={month >= "2199-12"} onClick={() => chooseMonth(shiftMonth(month, 1))}><ChevronRight size={17} /></button>
+              </div>
+              {page === "transactions" && !recoveryError && <LedgerActions hasEntries={monthTransactions.length > 0}
+                onCapture={() => navigate("capture")}
+                onExport={() => download(exportCsv(monthTransactions), `moneytrail-${month}.csv`, "text/csv;charset=utf-8")} />}
             </div>
           )}
           <div className="header-actions">
@@ -1239,101 +1294,101 @@ export default function App({
           <>
             {page === "overview" && (
               <div className="page dashboard-grid">
-                <section className="hero-card full-width" aria-label="本月账单">
-                  <span className="hero-label">本月净支出</span>
-                  <div className="hero-amount">{formatMoney(stats.netCents)}</div>
-                  {stats.refundCents > 0 && <p className="hero-sub">支出 {formatMoney(stats.expenseCents)} · 退款 {formatMoney(stats.refundCents)}</p>}
-                  <dl className="hero-income"><dt>本月收入</dt><dd>{formatMoney(stats.incomeCents)}</dd></dl>
-                </section>
+                <OverviewBill entries={data.transactions} month={month} today={today} checkedMonths={data.billCheckedMonths}
+                  stats={stats} onReview={() => navigate("review")} onIncome={() => openLedger({ kind: "income" })} />
                 {((onPendingSms && pendingSmsCount > 0) || stats.uncategorizedCount > 0) && (
                   <section className="overview-queue panel full-width" aria-label="待处理">
-                    {onPendingSms && pendingSmsCount > 0 && <div className="category-pending">
-                      <strong>{pendingSmsCount} 条短信待确认</strong>
-                      <button className="button ghost small" type="button" onClick={onPendingSms}>去确认 <ArrowRight size={15} aria-hidden="true" /></button>
-                    </div>}
-                    {stats.uncategorizedCount > 0 && <div className="category-pending">
-                      <div><strong>{stats.uncategorizedCount} 笔待分类</strong><span>净支出 {formatMoney(unclassifiedNetCents)}</span></div>
-                      <button className="button ghost small" type="button" onClick={reviewUnclassified}>去整理 <ArrowRight size={15} aria-hidden="true" /></button>
-                    </div>}
+                    {onPendingSms && pendingSmsCount > 0 && <button className="category-pending" type="button" aria-label="去确认" aria-describedby="pending-sms-count" onClick={onPendingSms}>
+                      <Inbox size={19} aria-hidden="true" />
+                      <strong id="pending-sms-count">{pendingSmsCount} 条短信待确认</strong>
+                      <span className="queue-link">去确认 <ArrowRight size={15} aria-hidden="true" /></span>
+                    </button>}
+                    {stats.uncategorizedCount > 0 && <button className="category-pending" type="button" aria-label="去整理" aria-describedby="pending-category-count" onClick={reviewUnclassified}>
+                      <Tags size={19} aria-hidden="true" />
+                      <span id="pending-category-count"><strong>{stats.uncategorizedCount} 笔待分类</strong>净支出 {formatMoney(unclassifiedNetCents)}</span>
+                      <span className="queue-link">去整理 <ArrowRight size={15} aria-hidden="true" /></span>
+                    </button>}
                   </section>
                 )}
                 <section className="panel overview-recent">
                   <div className="panel-heading">
                     <h2 className="panel-title">最近账目</h2>
-                    <button className="button ghost small" type="button" onClick={() => navigate("transactions")}>全部账目 <ArrowRight size={15} aria-hidden="true" /></button>
+                    <button className="button ghost small" type="button" onClick={() => openLedger()}>全部账目 <ArrowRight size={15} aria-hidden="true" /></button>
                   </div>
                   {monthTransactions.length ? <div className="transaction-list">{monthTransactions.slice(0, 5).map(row)}</div> : <div className="overview-empty">
                     <p>本月暂无账目</p>
                     <button className="button secondary small" onClick={() => navigate("capture")}>导入与补录</button>
                   </div>}
                 </section>
-                <section className="budget-card" aria-label="本月预算">
-                  <div className="budget-top">
-                    <h2 className="panel-title">本月预算</h2>
-                    <button className="button ghost small" type="button" onClick={startBudget}>{data.budgetCents ? "调整预算" : "设置预算"}</button>
-                  </div>
-                  {data.budgetCents > 0 && <>
-                    <div className="budget-value">{formatMoney(data.budgetCents)}</div>
-                    <div className="progress-track" role="progressbar" aria-label="预算已使用比例" aria-valuemin={0} aria-valuemax={100}
-                      aria-valuenow={Math.round(budgetUsage)}>
-                      <div className={`progress-fill${stats.budgetRemainingCents < 0 ? " over-budget" : ""}`}
-                        style={{ width: `${budgetUsage}%` }} />
+                <div className="overview-side">
+                  <section className="budget-card" aria-label="本月预算">
+                    <div className="budget-top">
+                      <h2 className="panel-title">本月预算</h2>
+                      <button className="button ghost small" type="button" onClick={startBudget}>{data.budgetCents ? "调整预算" : "设置预算"}</button>
                     </div>
-                    <p className="budget-note">{stats.budgetRemainingCents >= 0
-                      ? `还可以花 ${formatMoney(stats.budgetRemainingCents)}`
-                      : `超预算 ${formatMoney(-stats.budgetRemainingCents)}`}</p>
-                  </>}
-                </section>
-                {classifiedCategories.length > 0 && <details className="panel full-width overview-disclosure">
-                  <summary><h2 className="panel-title">分类净支出</h2><ChevronRight size={17} aria-hidden="true" /></summary>
-                  <p className="panel-subtitle">含本月到账退款</p>
-                      <div className="category-list">
-                        {classifiedCategories.map((item, index) => {
-                          const color = COLORS[index % COLORS.length];
-                          return (
-                            <details className="category-group" key={item.category}>
-                              <summary className="category-row" data-amount-cents={item.amountCents}>
-                                <span className="category-dot" style={{ background: color }} />
-                                <span className="category-name">
-                                  {item.category}<ChevronRight size={11} aria-hidden="true" />
-                                </span>
-                                <span className="category-bar" aria-hidden="true">
-                                  <span
-                                    className="category-fill"
-                                    style={{ width: `${(Math.abs(item.amountCents) / categoryScale) * 100}%`, background: color }}
-                                  />
-                                </span>
-                                <span className="category-amount">{formatMoney(item.amountCents)}</span>
-                              </summary>
-                              <div className="subcategory-list">
-                                {item.subcategories.map(detail => (
-                                  <div className="subcategory-row" data-amount-cents={detail.amountCents} key={detail.subcategory}>
-                                    <span>{detail.subcategory}</span><span>{formatMoney(detail.amountCents)}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </details>
-                          );
-                        })}
+                    {data.budgetCents > 0 && <>
+                      <div className="budget-value">{formatMoney(data.budgetCents)}</div>
+                      <div className="progress-track" role="progressbar" aria-label="预算已使用比例" aria-valuemin={0} aria-valuemax={100}
+                        aria-valuenow={Math.round(budgetUsage)}>
+                        <div className={`progress-fill${stats.budgetRemainingCents < 0 ? " over-budget" : ""}`}
+                          style={{ width: `${budgetUsage}%` }} />
                       </div>
-                </details>}
-                <details className="panel full-width overview-disclosure">
-                  <summary>
-                    <h2 className="panel-title">账单核对</h2>
-                    <span className="overview-disclosure-state">{isChecked ? "已核对" : "待核对"}</span>
-                    <ChevronRight size={17} aria-hidden="true" />
-                  </summary>
-                  <p>对照银行卡和支付平台账单，补齐漏记的支出、退款，检查重复记录。</p>
-                  <div className="form-actions">
-                    <button className="button ghost small" type="button" onClick={() => navigate("capture")}>补录账目</button>
-                    <button className="button secondary small" type="button" onClick={() => persist({
-                      ...data,
-                      billCheckedMonths: isChecked ? data.billCheckedMonths.filter(m => m !== month) : [...data.billCheckedMonths, month],
-                    }, isChecked ? "已改为待核对" : "已标记本月核对完成")}>
-                      {isChecked ? "改为待核对" : "我已核对本月账单"}
-                    </button>
-                  </div>
-                </details>
+                      <p className={`budget-note${stats.budgetRemainingCents < 0 ? " text-danger" : ""}`}>{stats.budgetRemainingCents >= 0
+                        ? `还可以花 ${formatMoney(stats.budgetRemainingCents)}`
+                        : `超预算 ${formatMoney(-stats.budgetRemainingCents)}`}</p>
+                    </>}
+                  </section>
+                  {classifiedCategories.length > 0 && <details className="panel full-width overview-disclosure">
+                    <summary><h2 className="panel-title">分类净支出</h2><ChevronRight size={17} aria-hidden="true" /></summary>
+                    <p className="panel-subtitle">含本月到账退款</p>
+                        <div className="category-list">
+                          {classifiedCategories.map((item, index) => {
+                            const color = COLORS[index % COLORS.length];
+                            return (
+                              <details className="category-group" key={item.category}>
+                                <summary className="category-row" data-amount-cents={item.amountCents}>
+                                  <span className="category-dot" style={{ background: color }} />
+                                  <span className="category-name">
+                                    {item.category}<ChevronRight size={11} aria-hidden="true" />
+                                  </span>
+                                  <span className="category-bar" aria-hidden="true">
+                                    <span
+                                      className="category-fill"
+                                      style={{ width: `${(Math.abs(item.amountCents) / categoryScale) * 100}%`, background: color }}
+                                    />
+                                  </span>
+                                  <span className="category-amount">{formatMoney(item.amountCents)}</span>
+                                </summary>
+                                <div className="subcategory-list">
+                                  {item.subcategories.map(detail => (
+                                    <div className="subcategory-row" data-amount-cents={detail.amountCents} key={detail.subcategory}>
+                                      <span>{detail.subcategory}</span><span>{formatMoney(detail.amountCents)}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            );
+                          })}
+                        </div>
+                  </details>}
+                  <details className="panel full-width overview-disclosure">
+                    <summary>
+                      <h2 className="panel-title">账单核对</h2>
+                      <span className="overview-disclosure-state">{isChecked ? "已核对" : "待核对"}</span>
+                      <ChevronRight size={17} aria-hidden="true" />
+                    </summary>
+                    <p>对照银行卡和支付平台账单，补齐漏记的支出、退款，检查重复记录。</p>
+                    <div className="form-actions">
+                      <button className="button ghost small" type="button" onClick={() => navigate("capture")}>补录账目</button>
+                      <button className="button secondary small" type="button" onClick={() => persist({
+                        ...data,
+                        billCheckedMonths: isChecked ? data.billCheckedMonths.filter(m => m !== month) : [...data.billCheckedMonths, month],
+                      }, isChecked ? "已改为待核对" : "已标记本月核对完成")}>
+                        {isChecked ? "改为待核对" : "我已核对本月账单"}
+                      </button>
+                    </div>
+                  </details>
+                </div>
               </div>
             )}
             {page === "review" && (
@@ -1344,7 +1399,7 @@ export default function App({
                   transactions={data.transactions}
                   budgets={annualBudgets}
                   checkedMonths={data.billCheckedMonths}
-                  onReviewMonth={setMonth}
+                  onReviewMonth={chooseMonth}
                   onReviewUnclassified={reviewUnclassified}
                   onEditAnnualBudget={annualYear => setReviewEditor({ annualYear })}
                   onEditNextMonth={baseMonth => setReviewEditor({ baseMonth })}
@@ -1354,71 +1409,9 @@ export default function App({
             )}
             {page === "transactions" && (
               <div className="page">
-                <section className="panel" aria-label="账目列表">
-                  <div className="panel-heading transaction-list-heading">
-                    <p className="panel-subtitle">{monthTransactions.length} 笔记录 · 净支出 {formatMoney(stats.netCents)}</p>
-                    <div className="transaction-list-actions">
-                      <button className="button secondary small" type="button" onClick={() => navigate("capture")}>
-                        <Upload size={16} aria-hidden="true" />导入与补录
-                      </button>
-                      <details className="transaction-list-more">
-                        <summary className="button ghost small">更多操作 <ChevronDown size={15} aria-hidden="true" /></summary>
-                        <div>
-                          <button className="button secondary small" type="button" disabled={!monthTransactions.length}
-                            onClick={() => download(exportCsv(monthTransactions), `moneytrail-${month}.csv`, "text/csv;charset=utf-8")}>
-                            <ArrowUpToLine size={16} aria-hidden="true" />导出本月
-                          </button>
-                        </div>
-                      </details>
-                    </div>
-                  </div>
-                  <div className="filter-row">
-                    <div className="search-field">
-                      <Search size={18} />
-                      <input
-                        aria-label="搜索商户或备注"
-                        placeholder="搜索商户、备注…"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                      />
-                    </div>
-                    <details className="transaction-filters" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
-                      <summary className={`button small ${filtersActive ? "secondary" : "ghost"}`}>
-                        {filtersActive ? "已筛选" : "筛选"} <ChevronDown size={15} aria-hidden="true" />
-                      </summary>
-                      <div className="transaction-filter-fields">
-                        <select aria-label="筛选分类" value={category} onChange={(e) => setCategory(e.target.value)}>
-                          <option value="全部">全部分类</option>
-                          {CATEGORIES.map(c => <option key={c}>{c}</option>)}
-                        </select>
-                        <select aria-label="筛选记录类型" value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
-                          <option value="全部">全部类型</option>
-                          <option value="spending">支出与退款</option>
-                          {Object.entries(KIND_NAMES).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
-                        </select>
-                        {filtersActive && <button className="button ghost small" type="button" onClick={() => {
-                          setCategory("全部");
-                          setKindFilter("全部");
-                        }}>清除筛选</button>}
-                      </div>
-                    </details>
-                  </div>
-                  {filtered.length ? (
-                    <div className="transaction-list">{filtered.map(row)}</div>
-                  ) : (
-                    <Empty
-                      title={
-                        monthTransactions.length
-                          ? "没有找到符合条件的记录"
-                          : "这个月还没有记录"
-                      }
-                    >
-                      {monthTransactions.length
-                        ? "试试其他关键词或筛选条件。"
-                        : null}
-                    </Empty>
-                  )}
-                </section>
+                <LedgerList key={month} allEntries={data.transactions} monthEntries={monthTransactions}
+                  month={month} today={today} filter={filter} onFilter={setFilter}
+                  expanded={filtersOpen} onExpand={setFiltersOpen} renderEntry={row} />
               </div>
             )}
               <div className="page" hidden={page !== "capture"}>

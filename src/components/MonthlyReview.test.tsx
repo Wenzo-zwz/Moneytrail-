@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { formatMoney, type Transaction } from "../lib/ledger";
 import { setAnnualBudget } from "../lib/reviewBudget";
-import { AnnualBudgetEditor, MonthlyReview, NextMonthBudgetEditor } from "./MonthlyReview";
+import { AnnualBudgetEditor, MonthlyReview, NextMonthBudgetEditor, ReviewReceipts } from "./MonthlyReview";
 
 const transactions: Transaction[] = [{
   id: "coffee",
@@ -47,6 +47,56 @@ describe("monthly review and budgets", () => {
     const html = renderToStaticMarkup(<MonthlyReview {...editor} month="2026-10" transactions={items} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
     expect(html).toMatch(/较上月 多花 .*data-direction="up">50%/);
     expect(html).toContain("<dt>较上月</dt>");
+  });
+
+  it("names the biggest contributor to the change and keeps its amount distinct from the total", () => {
+    const items: Transaction[] = [
+      ...transactions,
+      { ...transactions[0], id: "prior", date: "2026-10-12T12:00", amountCents: 3900 },
+      { ...transactions[0], id: "travel", category: "交通出行", subcategory: "公共交通", amountCents: 400 },
+    ];
+    const html = renderToStaticMarkup(<MonthlyReview {...editor} transactions={items} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
+    const link = html.match(/<button class="review-bill-link".*?<\/button>/)?.[0];
+    expect(link).toContain('aria-label="本月节省在哪？"');
+    expect(link).toContain(`食品酒水 <strong data-direction="down">${formatMoney(-2100)}</strong>`);
+    expect(link).not.toContain(formatMoney(-1700));
+  });
+
+  it("surfaces unclassified spending when it leads the change", () => {
+    const items: Transaction[] = [
+      ...transactions,
+      { ...transactions[0], id: "unknown", category: "待分类", subcategory: undefined, amountCents: 4900 },
+    ];
+    const html = renderToStaticMarkup(<MonthlyReview {...editor} transactions={items} checkedMonths={["2026-10"]} onEditAnnualBudget={() => {}} onEditNextMonth={() => {}} />);
+    expect(html).toContain(`待分类 <strong data-direction="up">+${formatMoney(4900)}</strong>`);
+  });
+
+  it("shows both periods but only mounts the selected receipts, keeping refunds separate", () => {
+    const html = renderToStaticMarkup(<ReviewReceipts periods={[
+      { month: "2026-11", through: "2026-11-21", netCents: 1500, items: [
+        ...transactions,
+        { ...transactions[0], id: "refund", kind: "refund", amountCents: 300, merchant: "午餐退款" },
+      ] },
+      { month: "2026-10", through: "2026-10-21", netCents: 1800,
+        items: [{ ...transactions[0], id: "before", date: "2026-10-15T12:30", merchant: "上月午餐" }] },
+    ]} />);
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain("2026 年 10 月 1–21 日");
+    expect(html).toContain(`1 笔支出 · 1 笔退款 ${formatMoney(300)}`);
+    expect(html).toContain("午餐退款");
+    expect(html).not.toContain("上月午餐");
+  });
+
+  it("defaults to the prior receipts when this category disappeared this month", () => {
+    const html = renderToStaticMarkup(<ReviewReceipts periods={[
+      { month: "2026-11", through: "2026-11-21", netCents: 0, items: [] },
+      { month: "2026-10", through: "2026-10-21", netCents: 1800,
+        items: [{ ...transactions[0], date: "2026-10-15T12:30", merchant: "上月午餐" }] },
+    ]} />);
+    expect(html).toContain("上月午餐");
+    expect(html).toContain('aria-label="2026 年 10 月 1–21 日"');
+    expect(html).not.toContain("0 笔退款");
   });
 
   it("shows actual net spending, balances and quiet placeholders when comparisons are missing", () => {

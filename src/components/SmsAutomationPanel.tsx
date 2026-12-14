@@ -56,28 +56,73 @@ function canConfirmSms(state: CloudStoreState) {
   return state.ready && !state.dirty && state.phase === "saved" && !state.recoveryError;
 }
 
-function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { item: SmsInboxItem; store: CloudStore; busy: boolean; canConfirm: boolean; onConfirm: (id: string, draft: SmsDraft, remember: boolean) => Promise<void>; onDismiss: (id: string) => Promise<void> }) {
+function shortCategory(draft: Pick<SmsDraft, "kind" | "category" | "subcategory" | "platform">) {
+  if (draft.kind === "income" || draft.kind === "transfer") {
+    const label = categoryText(draft);
+    return label === "转账" ? "" : label;
+  }
+  return [draft.category, draft.subcategory === "未细分" ? null : draft.subcategory, draft.platform].filter(Boolean).join(" · ");
+}
+
+function initialFields(item: SmsInboxItem) {
+  const { draft } = item;
+  const expense = draft?.kind === "expense" || draft?.kind === "refund" ? draft : null;
+  const stored = draft?.kind === "transfer" ? draft.subcategory : undefined;
+  const details = readTransferDetails(stored);
+  const transferDetail = stored && stored !== "未细分" && !details.purpose && !details.direction
+    ? stored : writeTransferDetails({ ...details, direction: details.direction ?? inferTransferDirection(item.raw_text) }) ?? stored;
+  return {
+    kind: draft?.kind ?? "" as const,
+    amount: draft ? (draft.amountCents / 100).toFixed(2) : "",
+    date: draft?.date ?? "",
+    merchant: draft?.merchant ?? "",
+    category: expense?.category ?? "待分类",
+    subcategory: expense?.subcategory,
+    transferDetail,
+    incomeCategory: incomeCategoryLabel(draft?.kind === "income" ? draft.subcategory : undefined),
+    linkedTransactionId: "",
+    note: draft?.note ?? "",
+    explicitChoice: false,
+    remember: null as boolean | null,
+  };
+}
+type ReviewFields = ReturnType<typeof initialFields>;
+
+type InboxCardProps = {
+  item: SmsInboxItem;
+  pendingOnly: boolean;
+  preview?: SmsDraft;
+  edit?: ReviewFields;
+  onEdit: (value?: ReviewFields) => void;
+  store: CloudStore;
+  busy: boolean;
+  canConfirm: boolean;
+  onConfirm: (id: string, draft: SmsDraft, remember: boolean) => Promise<void>;
+  onDismiss: (id: string) => Promise<void>;
+};
+
+function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canConfirm, onConfirm, onDismiss }: InboxCardProps) {
+  const cardRef = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState(false);
-  const [kind, setKind] = useState<SmsDraft["kind"] | "">(item.draft?.kind ?? "");
-  const [amount, setAmount] = useState(item.draft ? (item.draft.amountCents / 100).toFixed(2) : "");
-  const [date, setDate] = useState(item.draft?.date ?? "");
-  const [merchant, setMerchant] = useState(item.draft?.merchant ?? "");
-  const originalExpense = item.draft?.kind === "expense" || item.draft?.kind === "refund" ? item.draft : null;
-  const [category, setCategory] = useState(originalExpense?.category ?? "待分类");
-  const [subcategory, setSubcategory] = useState(originalExpense?.subcategory);
-  const [transferDetail, setTransferDetail] = useState(() => {
-    const stored = item.draft?.kind === "transfer" ? item.draft.subcategory : undefined;
-    const details = readTransferDetails(stored);
-    if (stored && stored !== "未细分" && !details.purpose && !details.direction) return stored;
-    return writeTransferDetails({ ...details, direction: details.direction ?? inferTransferDirection(item.raw_text) }) ?? stored;
-  });
-  const [incomeCategory, setIncomeCategory] = useState(incomeCategoryLabel(item.draft?.kind === "income" ? item.draft.subcategory : undefined));
-  const [linkedTransactionId, setLinkedTransactionId] = useState("");
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!editing || !card) return;
+    const bounds = card.getBoundingClientRect();
+    if (bounds.top > 16 && bounds.bottom > window.innerHeight) card.scrollIntoView({ block: "start" });
+  }, [editing]);
+  const [initial] = useState(() => initialFields(item));
+  const fields = edit ?? initial;
+  const { kind, amount, date, merchant, category, subcategory, transferDetail, incomeCategory, linkedTransactionId, note, explicitChoice, remember } = fields;
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [note, setNote] = useState(item.draft?.note ?? "");
   const [error, setError] = useState("");
-  const [explicitChoice, setExplicitChoice] = useState(false);
-  const [remember, setRemember] = useState<boolean | null>(null);
+  function change(patch: Partial<ReviewFields>) {
+    const next = { ...fields, ...patch };
+    const changed = (Object.keys(initial) as (keyof ReviewFields)[]).some(key => next[key] !== initial[key]);
+    onEdit(changed ? next : undefined);
+  }
+  function chooseCategory(category: string, subcategory?: string) {
+    change({ category, subcategory, explicitChoice: true, remember: remember === false ? false : null });
+  }
   const adjustedDraft = item.draft && kind
     ? { ...item.draft, kind, merchant, category, subcategory, date, amountCents: parseAmount(amount) ?? 0 }
     : null;
@@ -103,9 +148,34 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
     else rememberHint = "这条短信暂不能保存商户规则，仍可核对入账。";
   }
   const pending = item.status === "pending";
-  const kindLabel = kinds.find(option => option.value === item.draft?.kind)?.label ?? "交易类型待核对";
-  const amountPrefix = item.draft?.kind === "expense" ? "−" : item.draft?.kind === "income" || item.draft?.kind === "refund" ? "+" : "";
-  const amountClass = item.draft?.kind === "income" || item.draft?.kind === "refund" ? "text-success" : item.draft?.kind === "transfer" ? "text-muted" : undefined;
+  // The optional batch preview can classify older unclassified receipts. Never
+  // import changed receipt details or replace a user's choice as it arrives.
+  const suggestion = pending && item.raw_text && canConfirm && preview?.kind === "expense"
+    && item.draft?.kind === "expense" && item.draft.category === "待分类"
+    && (!item.draft.subcategory || item.draft.subcategory === "未细分")
+    && preview.merchant === item.draft.merchant && preview.amountCents === item.draft.amountCents
+    && preview.date === item.draft.date && preview.note === item.draft.note && preview.platform === item.draft.platform
+    && !edit ? preview : null;
+  function acceptSuggestion() {
+    if (!suggestion || busy) return;
+    change({ category: suggestion.category, subcategory: suggestion.subcategory, remember: false });
+    setEditing(true);
+  }
+  const summaryKind = edit ? kind : item.draft?.kind;
+  const summaryAmount = edit ? parseAmount(amount) : item.draft?.amountCents;
+  const summaryDate = edit ? date : item.draft?.date;
+  const summaryMerchant = edit ? merchant : item.draft?.merchant;
+  const classification = edit && kind
+    ? linkedTransactionId ? "已关联原消费" : shortCategory({
+        kind, category, platform: item.draft?.platform,
+        subcategory: kind === "transfer" ? transferDetail : kind === "income" ? incomeCategory : subcategory,
+      })
+    : item.draft ? shortCategory(item.draft) : "";
+  const warnings = [...new Set(item.reason ? [item.reason, ...item.warnings] : item.warnings)];
+  const kindLabel = kinds.find(option => option.value === summaryKind)?.label ?? "交易类型待核对";
+  const inflow = summaryKind === "income" || summaryKind === "refund";
+  const amountPrefix = summaryKind === "expense" ? "−" : inflow ? "+" : "";
+  const amountClass = inflow ? "text-success" : summaryKind === "transfer" ? "text-muted" : undefined;
   const editingRefund = editing && kind === "refund";
   useEffect(() => {
     if (!editingRefund) return;
@@ -117,11 +187,6 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
   const original = linkedTransactionId && originals
     ? originals.suggested.find(transaction => transaction.id === linkedTransactionId) ?? originals.other.find(transaction => transaction.id === linkedTransactionId)
     : undefined;
-  function changeKind(next: SmsDraft["kind"] | "") {
-    setKind(next);
-    setLinkedTransactionId("");
-    setRemember(null);
-  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !canConfirm) return;
@@ -145,42 +210,64 @@ function InboxCard({ item, store, busy, canConfirm, onConfirm, onDismiss }: { it
     }
     await onConfirm(item.id, next, canRemember && rememberSelected);
   }
-  return <article className={`sms-message ${item.status}`}>
-    <div className="sms-message-heading"><span className={`sms-status ${item.status}`}>{pending ? "待确认" : item.status === "recorded" ? "已入账" : "已忽略"}</span><time dateTime={item.received_at}>{receivedTime(item.received_at)}</time></div>
-    <div className="sms-message-summary"><div><h3>{item.draft?.merchant || "需要手动核对的银行短信"}</h3><p>{item.draft?.date.replace("T", " ") || "尚未识别交易时间"}</p><p className="sms-message-kind">{kindLabel}</p></div><strong className={amountClass}>{item.draft ? `${amountPrefix}${formatMoney(item.draft.amountCents)}` : "待核对"}</strong></div>
-    {item.draft && (item.draft.kind !== "transfer" || categoryText(item.draft) !== "转账") && <p className="sms-form-hint">{categoryText(item.draft)}</p>}
-    {pending ? <>
-      {item.reason && <p className="sms-review-reason">{item.reason}</p>}
-      {item.warnings.length > 0 && <ul className="sms-warnings">{item.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
-      {item.raw_text && <details className="sms-original"><summary>查看短信原文<ChevronDown size={14} /></summary><p>{item.raw_text}</p></details>}
-      <button className="sms-edit-toggle" type="button" aria-expanded={editing} aria-controls={`sms-form-${item.id}`} onClick={() => setEditing(value => !value)}>{editing ? "收起核对" : "核对并记录"}<ChevronDown size={16} className={editing ? "expanded" : undefined} /></button>
+  return <article ref={cardRef} className={`sms-message ${item.status}`}>
+    {(!pendingOnly || !item.raw_text) && <div className="sms-message-heading">
+      <span className={`sms-status ${item.status}`}>{pending ? "待确认" : item.status === "recorded" ? "已入账" : "已忽略"}</span>
+      <time dateTime={item.received_at}>接收于 {receivedTime(item.received_at)}</time>
+    </div>}
+    <div className="sms-message-summary">
+      <h3>{summaryMerchant || (pending ? "需要手动核对的银行短信" : "银行短信")}</h3>
+      {summaryAmount && <strong className={amountClass}>{amountPrefix}{formatMoney(summaryAmount)}</strong>}
+    </div>
+    {(pending || item.draft) && <div className="sms-message-meta">
+      {edit && <span className="sms-unsaved">已修改，待确认</span>}
+      {summaryDate ? <time dateTime={summaryDate}>{summaryDate.replace("T", " ")}</time> : <span>尚未识别交易时间</span>}
+      <span className="sms-message-kind">{kindLabel}</span>
+      {classification && !suggestion && <span className="sms-message-category">{classification}</span>}
+    </div>}
+    {pending && <>
+      {suggestion && <div className="sms-suggestion">
+        <span>推荐 {shortCategory(suggestion)}</span>
+        <button className="button ghost small" type="button" disabled={busy} onClick={acceptSuggestion}>采用推荐</button>
+      </div>}
+      {warnings.length > 0 && <ul className="sms-warnings">{warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
+      <div className="sms-message-tools">
+        {item.raw_text && <details className="sms-original">
+          <summary>查看短信原文<ChevronDown size={14} aria-hidden="true" /></summary>
+          {pendingOnly && <time dateTime={item.received_at}>接收于 {receivedTime(item.received_at)}</time>}
+          <p>{item.raw_text}</p>
+        </details>}
+        <button className="sms-edit-toggle" type="button" aria-expanded={editing} aria-controls={editing ? `sms-form-${item.id}` : undefined}
+          onClick={() => setEditing(value => !value)}>{editing ? "收起核对" : "核对并记录"}<ChevronDown size={16} aria-hidden="true" /></button>
+      </div>
       {editing && <form className="sms-review-form" id={`sms-form-${item.id}`} onSubmit={submit}>
-        <label>交易类型<select required value={kind} onChange={event => changeKind(event.target.value as SmsDraft["kind"] | "")} disabled={busy}>{!item.draft && <option value="" disabled>请选择交易类型</option>}{kinds.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        <label>金额（元）<input type="text" inputMode="decimal" required autoComplete="off" maxLength={20} value={amount} onChange={event => setAmount(event.target.value)} disabled={busy} /></label>
-        <label>交易时间<TransactionDateInput value={date} onChange={setDate} disabled={busy} /></label>
-        <label>商户或用途<input type="text" required autoComplete="off" maxLength={200} value={merchant} onChange={event => setMerchant(event.target.value)} disabled={busy} /></label>
-        {originals && <RefundOriginalField full value={linkedTransactionId} onChange={setLinkedTransactionId} suggested={originals.suggested} other={originals.other} disabled={busy} />}
-        {kind === "income" ? <IncomeCategoryField value={incomeCategory} onChange={setIncomeCategory} disabled={busy} />
-          : kind === "transfer" ? <TransferDetailsField value={transferDetail} onChange={setTransferDetail} disabled={busy} /> : <>
-          <label>分类<select value={original?.category ?? category} onChange={event => { setExplicitChoice(true); setRemember(null); setCategory(event.target.value); setSubcategory("未细分"); }} disabled={busy || Boolean(original)}>{CATEGORIES.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-          <DetailField key={original?.id ?? ""} category={original?.category ?? category} value={original ? original.subcategory : subcategory} onChange={value => { setExplicitChoice(true); setRemember(null); setSubcategory(value); }} disabled={busy || Boolean(original)} />
+        <label>交易类型<select required value={kind} onChange={event => change({ kind: event.target.value as SmsDraft["kind"] | "", linkedTransactionId: "", remember: remember === false ? false : null })} disabled={busy}>{!item.draft && <option value="" disabled>请选择交易类型</option>}{kinds.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+        <label>金额（元）<input type="text" inputMode="decimal" required autoComplete="off" maxLength={20} value={amount} onChange={event => change({ amount: event.target.value })} disabled={busy} /></label>
+        <label>交易时间<TransactionDateInput value={date} onChange={date => change({ date })} disabled={busy} /></label>
+        <label>商户或用途<input type="text" required autoComplete="off" maxLength={200} value={merchant} onChange={event => change({ merchant: event.target.value })} disabled={busy} /></label>
+        {originals && <RefundOriginalField full value={linkedTransactionId} onChange={linkedTransactionId => change({ linkedTransactionId })} suggested={originals.suggested} other={originals.other} disabled={busy} />}
+        {kind === "income" ? <IncomeCategoryField value={incomeCategory} onChange={incomeCategory => change({ incomeCategory })} disabled={busy} />
+          : kind === "transfer" ? <TransferDetailsField value={transferDetail} onChange={transferDetail => change({ transferDetail })} disabled={busy} /> : <>
+          <label>分类<select value={original?.category ?? category} onChange={event => chooseCategory(event.target.value, "未细分")} disabled={busy || Boolean(original)}>{CATEGORIES.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+          <DetailField key={original?.id ?? ""} category={original?.category ?? category} value={original ? original.subcategory : subcategory} onChange={value => chooseCategory(category, value)} disabled={busy || Boolean(original)} />
         </>}
         {original?.platform && <p className="sms-form-hint">消费平台 {original.platform}</p>}
         <div className="sms-review-remember">
           <label className="sms-remember">
-            <input type="checkbox" checked={canRemember && rememberSelected} onChange={event => setRemember(event.target.checked)}
+            <input type="checkbox" checked={canRemember && rememberSelected} onChange={event => change({ remember: event.target.checked })}
               disabled={busy || !canRemember} aria-describedby={rememberHint ? rememberHintId : undefined} />
             以后这家都这样分类
           </label>
           {rememberHint && <p className="sms-form-hint" id={rememberHintId}>{rememberHint}</p>}
         </div>
-        <label>备注<input type="text" autoComplete="off" maxLength={2000} value={note} onChange={event => setNote(event.target.value)} disabled={busy} /></label>
+        <label>备注<input type="text" autoComplete="off" maxLength={2000} value={note} onChange={event => change({ note: event.target.value })} disabled={busy} /></label>
         {kind === "transfer" && <p className="sms-form-hint">转账仅保留流水。</p>}
         {!item.draft && <p className="sms-form-hint">未能自动识别这条短信，请对照原文选择交易类型、逐项填写后再确认。支出付款详情也可用截图记账补录；先核对已有记录，避免重复。</p>}
         {error && <p className="sms-form-error" role="alert">{error}</p>}
+        {edit && <button type="button" className="button ghost small sms-restore" disabled={busy} onClick={() => { onEdit(); setError(""); }}>还原此条修改</button>}
         <div className="sms-review-actions"><button className="button primary" type="submit" disabled={busy || !canConfirm}><Check size={16} />确认并记入账本</button><button className="button ghost" type="button" disabled={busy} onClick={() => void onDismiss(item.id)}>忽略此条</button></div>
       </form>}
-    </> : <p className="sms-processed-note">{item.status === "recorded" ? "已入账，短信原文已移除。新记录的脱敏凭据长期保留在账本中，可在编辑账目时查看；历史记录可能没有凭据。" : "已移除短信原文，不计入账本，也不新增凭据。"}</p>}
+    </>}
   </article>;
 }
 
@@ -233,6 +320,18 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const [setupBank, setSetupBank] = useState<{ owner: string; code: SmsBankCode }>({ owner: userId, code: "icbc" });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  // Keep drafts only in this account's open panel, across pagination and the
+  // refresh after another receipt is saved. Never batch the server's old values.
+  const [edits, setEdits] = useState<Map<string, ReviewFields>>(() => new Map());
+  const editKey = (id: string) => `${userId}:${id}`;
+  function editReceipt(id: string, value?: ReviewFields) {
+    setEdits(previous => {
+      const next = new Map(previous);
+      if (value) next.set(editKey(id), value);
+      else next.delete(editKey(id));
+      return next;
+    });
+  }
   const [batchOffer, setBatchOffer] = useState<BatchOffer | null>(null);
   const [batchReview, setBatchReview] = useState<BatchReview | null>(null);
   const [setupOpen, setSetupOpen] = useState(initialSection === "setup");
@@ -269,6 +368,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const canConfirm = canConfirmSms(syncState);
   const canLoadBatch = pendingOnly && result?.owner === userId && result.inbox.total > 0 && canConfirm;
   const availableBatch = batchOffer?.owner === userId && batchOffer.revision === revision ? batchOffer : null;
+  const batchItems = availableBatch?.items.filter(item => !edits.has(editKey(item.id))) ?? [];
   const activeBatch = batchReview?.owner === userId && batchReview.revision === revision ? batchReview : null;
   const canRefreshLedger = syncState.ready && !syncState.dirty && syncState.phase !== "conflict" && !syncState.recoveryError;
   const publicConfig = readCloudConfig(import.meta.env);
@@ -335,6 +435,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
     return () => { clearTimeout(timeout); controller.abort(); };
   }, [client, userId, revision, canLoadBatch]);
   useEffect(() => {
+    setEdits(new Map());
     return () => { actionController.current?.abort(); actionController.current = null; setBusy(false); };
   }, [userId]);
   useEffect(() => {
@@ -409,17 +510,18 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
     await run(async signal => {
       await confirmSms(client, userId, id, draft, signal, remember);
       if (signal.aborted) return;
+      editReceipt(id);
       if (remember) onRulesChanged?.();
       const refreshNotice = await refreshSmsLedger(store);
       return `已确认并记入云端账本。${refreshNotice}`;
     });
   }
-  async function dismiss(id: string) { await run(async signal => { await dismissSms(client, userId, id, signal); return "已忽略这条短信，原文已移除。"; }); }
+  async function dismiss(id: string) { await run(async signal => { await dismissSms(client, userId, id, signal); if (!signal.aborted) editReceipt(id); return "已忽略这条短信，原文已移除。"; }); }
 
   function openBatchReview() {
-    if (!availableBatch?.items.length || !canConfirmSms(store.getState())) return;
+    if (!availableBatch || !batchItems.length || !canConfirmSms(store.getState())) return;
     setNotice("");
-    setBatchReview({ ...availableBatch, selectedIds: new Set(availableBatch.items.map(item => item.id)) });
+    setBatchReview({ ...availableBatch, items: batchItems, selectedIds: new Set(batchItems.map(item => item.id)) });
   }
 
   function closeBatchReview() {
@@ -429,7 +531,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   }
 
   async function confirmBatchReview() {
-    const selected = activeBatch?.items.filter(item => activeBatch.selectedIds.has(item.id));
+    const selected = activeBatch?.items.filter(item => activeBatch.selectedIds.has(item.id) && !edits.has(editKey(item.id)));
     if (!selected?.length) return;
     await run(async signal => {
       if (!canConfirmSms(store.getState())) throw new Error("请先完成账本同步，再批量入账。");
@@ -447,23 +549,33 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
     }, false);
   }
 
+  const refreshControl = <button type="button" className="button ghost small" disabled={busy}
+    onClick={pendingOnly ? refresh : () => void refreshInbox()} aria-label={pendingOnly ? "刷新待确认短信" : "刷新收件箱"}>
+    <RefreshCw size={16} aria-hidden="true" />刷新
+  </button>;
   const inboxSection = inbox && <section className="sms-inbox" aria-labelledby={pendingOnly ? "sms-pending-title" : "sms-inbox-title"} ref={inboxRegion} tabIndex={-1}>
     <div className="sms-section-heading">
       <div>
         {!pendingOnly && <h2 id="sms-inbox-title">短信收件箱</h2>}
         <p>{pendingOnly ? `共 ${inbox.total} 条待确认短信` : `${inbox.total} 条接收记录`}</p>
       </div>
-      <button className="button secondary small" disabled={busy} onClick={pendingOnly ? refresh : () => void refreshInbox()} aria-label={pendingOnly ? "刷新待确认短信" : "刷新收件箱"}><RefreshCw size={15} />刷新</button>
+      {pendingOnly ? canConfirm && batchItems.length > 0 && (
+        <button className="button primary small" type="button" disabled={busy} onClick={openBatchReview}>批量核对 {batchItems.length} 笔</button>
+      ) : refreshControl}
     </div>
-    {pendingOnly && canConfirm && availableBatch && availableBatch.items.length > 0 && <div className="sms-batch-entrance">
-      <button className="button primary small" type="button" disabled={busy} onClick={openBatchReview}>批量核对 {availableBatch.items.length} 笔</button>
-    </div>}
+    {pendingOnly && availableBatch && batchItems.length !== availableBatch.items.length &&
+      <p className="sms-edit-excluded">已修改的短信需单独确认，不参与批量入账。</p>}
     {!pendingOnly && config && <div className="sms-receipt-meta">
       <span>最近接收 {receivedTime(config.last_received_at)}</span>
       {config.pending_count > 0 && <span>{config.pending_count} 条待确认</span>}
     </div>}
     {(pendingOnly ? inbox.total > 0 : (config?.pending_count ?? 0) > 0) && !canConfirm && <p className="sms-sync-hint" role="status">当前账本尚未完成同步。请先返回账本同步或处理冲突，再确认短信，避免覆盖本机修改。</p>}
-    {inbox.items.length ? <div className="sms-messages">{inbox.items.map(item => <InboxCard key={`${userId}:${item.id}:${item.status}`} item={item} store={store} busy={busy} canConfirm={canConfirm} onConfirm={confirm} onDismiss={dismiss} />)}</div> : <div className="sms-inbox-empty">
+    {inbox.items.length ? <div className="sms-messages">{inbox.items.map(item => (
+      <InboxCard key={`${userId}:${item.id}:${item.status}`} item={item} store={store} pendingOnly={pendingOnly}
+        edit={item.status === "pending" ? edits.get(editKey(item.id)) : undefined} onEdit={value => editReceipt(item.id, value)}
+        preview={pendingOnly ? availableBatch?.items.find(candidate => candidate.id === item.id)?.draft : undefined}
+        busy={busy} canConfirm={canConfirm} onConfirm={confirm} onDismiss={dismiss} />
+    ))}</div> : <div className="sms-inbox-empty">
       <MessageSquare size={30} />
       {pendingOnly ? <h2>没有待确认的短信</h2> : <>
         <h3>等待第一条银行交易短信</h3><p>完成 iPhone 自动化后，新收到的符合条件的银行收支短信会出现在这里。</p><span>退款与群收款先待确认 · 相同短信 24 小时内去重</span>
@@ -474,8 +586,15 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
 
   return <main className="sms-shell">
     <div className={pendingOnly ? "sms-content sms-pending-content" : "sms-content"}>
-      <header className="sms-topbar"><span className="sms-brand"><span className="brand-mark" aria-hidden="true"><MessageSquare size={21} /></span><strong>Moneytrail</strong></span><button className="button ghost" onClick={() => { clearSecret(); onBack(); }}><ArrowLeft size={16} />{pendingOnly ? "返回总览" : "返回账本"}</button></header>
-      {pendingOnly ? <section className="sms-intro"><h1 id="sms-pending-title" ref={pendingHeading} tabIndex={-1}>待确认短信</h1></section> : <section className="sms-intro"><h1>短信自动记账</h1>
+      <header className={pendingOnly ? "sms-pending-topbar" : "sms-topbar"}>
+        {!pendingOnly && <span className="sms-brand"><span className="brand-mark" aria-hidden="true"><MessageSquare size={21} /></span><strong>Moneytrail</strong></span>}
+        <button className="button ghost" onClick={() => { clearSecret(); onBack(); }}><ArrowLeft size={16} />{pendingOnly ? "返回总览" : "返回账本"}</button>
+        {pendingOnly && <>
+          <h1 id="sms-pending-title" ref={pendingHeading} tabIndex={-1}>待确认短信</h1>
+          {inbox && refreshControl}
+        </>}
+      </header>
+      {!pendingOnly && <section className="sms-intro"><h1>短信自动记账</h1>
         {setupFirst && inbox && <button className="button ghost small" type="button" onClick={() => {
           inboxRegion.current?.focus({ preventScroll: true });
           inboxRegion.current?.scrollIntoView({ block: "start" });
@@ -542,7 +661,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
             </details>
             <details className="sms-setup-card sms-disclosure" open={classificationOpen} onToggle={event => setClassificationOpen(event.currentTarget.open)}>
               <summary><span>分类与历史整理</span><ChevronDown size={16} aria-hidden="true" /></summary>
-              {classificationOpen && <SmsClassificationTools key={userId} client={client} userId={userId} store={store} busy={busy} canWrite={canConfirm} iphoneAvailable={Boolean(storedPreferences)} run={action => run(action, false)} onServerWrite={refresh} onRulesChanged={onRulesChanged} />}
+              {classificationOpen && <SmsClassificationTools key={userId} hasEdit={id => edits.has(editKey(id))} client={client} userId={userId} store={store} busy={busy} canWrite={canConfirm} iphoneAvailable={Boolean(storedPreferences)} run={action => run(action, false)} onServerWrite={refresh} onRulesChanged={onRulesChanged} />}
             </details>
           </>}
           </div>

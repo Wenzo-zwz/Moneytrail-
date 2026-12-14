@@ -34,6 +34,20 @@ describe("shared app updater", () => {
     expect(updater.getState()).toMatchObject({ phase: "available", available: true, version: 1 });
   });
 
+  it("deduplicates delayed waiting events but announces a change of controller", async () => {
+    const updater = createAppUpdater();
+    updater.configure({ check: async () => true, apply: vi.fn() });
+    await updater.check();
+    const waiting = updater.getState();
+    expect(waiting).toMatchObject({ phase: "available", available: true, version: 1 });
+    updater.announce();
+    expect(updater.getState()).toBe(waiting);
+    await updater.check();
+    expect(updater.getState().version).toBe(1);
+    updater.announce("activated");
+    expect(updater.getState().version).toBe(2);
+  });
+
   it("keeps an announced update checking until the in-flight check settles", async () => {
     const result = deferred<boolean>(); const apply = vi.fn();
     const updater = createAppUpdater(); updater.configure({ check: () => result.promise, apply });

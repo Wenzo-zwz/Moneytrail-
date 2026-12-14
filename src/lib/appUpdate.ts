@@ -16,7 +16,16 @@ export function createAppUpdater() {
     getState: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     configure(next: UpdateOperations) { operations = next; set({ phase: state.available ? "available" : "idle", message: "可主动检查网页新版本。" }); },
-    announce() { set({ available: true, version: state.version + 1, phase: state.phase === "installing" || state.phase === "checking" ? state.phase : "available", message: "发现新版本，可以更新并重新打开。" }); },
+    announce(stage: "waiting" | "activated" = "waiting") {
+      // A manual check can see the waiting worker before Workbox reports it.
+      // Respect "本次稍后" until activation in another tab changes the running app.
+      if (state.available && stage === "waiting") return;
+      set({
+        available: true, version: state.version + 1,
+        phase: state.phase === "installing" || state.phase === "checking" ? state.phase : "available",
+        message: "发现新版本，可以更新并重新打开。",
+      });
+    },
     check(): Promise<void> {
       if (checking) return checking;
       if (applying || state.phase === "installing") return applying ?? Promise.resolve();
@@ -64,7 +73,6 @@ export function createAppUpdater() {
 }
 
 export const appUpdater = createAppUpdater();
-export const announceAppUpdate = () => appUpdater.announce();
 
 /** update() can resolve before the new worker has finished downloading its files. */
 export async function checkRegisteredUpdate(registration: ServiceWorkerRegistration): Promise<boolean> {

@@ -10,6 +10,9 @@ describe("quick start setup entries", () => {
     const markup = renderToStaticMarkup(createElement(QuickStartSettings, { onScreenshotSetup, onSmsAutomation: vi.fn() }));
     expect(markup).toContain('aria-label="设置截图记账"');
     expect(markup).toContain('aria-label="开通短信自动记账"');
+    expect(markup).toContain('aria-describedby="quick-start-screenshot-title-hint"');
+    expect(markup).toContain('aria-describedby="quick-start-sms-title-hint"');
+    expect(markup).toContain('id="quick-start-sms-title-hint">用 iPhone 接收银行收支短信');
     expect(markup).toContain("添加到 iPhone 主屏幕");
     expect(markup).not.toMatch(/令牌|签名|icloud\.com|收支新版共享安装链接/);
   });

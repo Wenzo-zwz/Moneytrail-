@@ -8,9 +8,9 @@ import { categoryText, DetailField } from "./TransactionMetadata";
 import type { AppData } from "../lib/storage";
 import { refreshSmsLedger } from "../lib/smsLedgerSync";
 
-type Props = { client: SupabaseClient; userId: string; store: CloudStore; busy: boolean; canWrite: boolean; iphoneAvailable: boolean; onServerWrite: () => void; onRulesChanged?: () => void; run: (action: (signal: AbortSignal) => Promise<string | void>) => Promise<void> };
+type Props = { hasEdit: (id: string) => boolean; client: SupabaseClient; userId: string; store: CloudStore; busy: boolean; canWrite: boolean; iphoneAvailable: boolean; onServerWrite: () => void; onRulesChanged?: () => void; run: (action: (signal: AbortSignal) => Promise<string | void>) => Promise<void> };
 type EditableRule = SmsCategoryRule & Partial<Pick<SmsMerchantRule, "auto_record">>;
-export default function SmsClassificationTools({ client, userId, store, busy, canWrite, iphoneAvailable, onServerWrite, onRulesChanged, run }: Props) {
+export default function SmsClassificationTools({ hasEdit, client, userId, store, busy, canWrite, iphoneAvailable, onServerWrite, onRulesChanged, run }: Props) {
   const [rules, setRules] = useState<EditableRule[]>([]);
   const [pending, setPending] = useState<SmsPendingPreview | null>(null);
   const [batch, setBatch] = useState<{ snapshot: AppData; changes: CategoryChange[] } | null>(null);
@@ -27,6 +27,9 @@ export default function SmsClassificationTools({ client, userId, store, busy, ca
   const platformOnly = isPlatformOnlyMerchant(merchant);
   const canRemember = canRememberMerchant(merchant);
   const pendingRules = store.getPendingMerchantRules();
+  // A preview can be open while the adjacent inbox is being edited.
+  const recordable = pending?.items.flatMap(item =>
+    item.eligible && item.draft && !hasEdit(item.id) ? [{ id: item.id, draft: item.draft }] : []) ?? [];
   function guard() {
     const s = store.getState();
     if (!s.ready || s.dirty || s.phase !== "saved" || s.recoveryError) throw new Error("请先完成账本同步或处理冲突，再进行批量操作。");
@@ -101,7 +104,30 @@ export default function SmsClassificationTools({ client, userId, store, busy, ca
   return <section className="sms-classification" aria-label="分类整理工具">
     <p>先预览，再确认。只补全消费的“待分类”，保留已有分类和金额。</p>
     <div className="sms-tool-actions"><button className="button secondary small" disabled={busy || !canWrite} onClick={previewPending}>预览待确认短信</button><button className="button secondary small" disabled={busy || !canWrite} onClick={previewCategories}>预览账本待分类</button>{undo && <button className="button ghost small" disabled={busy || !canWrite} onClick={() => saveCategories(true)}>撤销本次分类</button>}</div>
-    {pending && <div className="sms-classification-preview"><h3>待确认预览：可入账 {pending.recordable_count} 笔，保留确认 {pending.pending_count - pending.recordable_count} 笔</h3><p>仅应用本次列出的可入账记录；不改变收到新短信后的记录方式，相同记录不会重复入账。</p><ul>{pending.items.map(item => <li key={item.id}><strong>{item.draft?.merchant || "无法识别"}</strong><span>{item.draft ? `${formatMoney(item.draft.amountCents)} · ${categoryText(item.draft)}` : "需手动核对"} · {item.eligible ? "可入账" : "保留确认"}</span><small>{item.reason}</small>{item.draft && canRememberMerchant(item.draft.merchant) && <button className="button ghost small" disabled={busy} onClick={() => editRule(item.draft!, false)}>为这家设置分类</button>}</li>)}</ul><div className="sms-tool-actions"><button className="button primary small" disabled={busy || !canWrite || !pending.recordable_count} onClick={() => void run(async signal => { guard(); const response = await applyPendingSms(client, userId, pending.items.filter(item => item.eligible && item.draft).map(item => ({ id: item.id, draft: item.draft! })), signal); if (signal.aborted) return; setPending(null); const refreshNotice = await refreshSmsLedger(store); if (!signal.aborted) onServerWrite(); return `已入账 ${response.recorded_count} 笔，仍有 ${response.pending_count} 笔待确认。${refreshNotice}`; })}>确认应用可入账记录</button><button className="button ghost small" disabled={busy} onClick={() => setPending(null)}>关闭预览</button></div></div>}
+    {pending && <div className="sms-classification-preview">
+      <h3>待确认预览：可入账 {recordable.length} 笔，保留确认 {pending.pending_count - recordable.length} 笔</h3>
+      <p>仅应用本次列出的可入账记录；不改变收到新短信后的记录方式，相同记录不会重复入账。</p>
+      <ul>{pending.items.map(item => <li key={item.id}>
+        <strong>{item.draft?.merchant || "无法识别"}</strong>
+        {hasEdit(item.id) ? <span>已修改，请单独确认</span> : <>
+          <span>{item.draft ? `${formatMoney(item.draft.amountCents)} · ${categoryText(item.draft)}` : "需手动核对"} · {item.eligible ? "可入账" : "保留确认"}</span>
+          <small>{item.reason}</small>
+          {item.draft && canRememberMerchant(item.draft.merchant) && <button className="button ghost small" disabled={busy} onClick={() => editRule(item.draft!, false)}>为这家设置分类</button>}
+        </>}
+      </li>)}</ul>
+      <div className="sms-tool-actions">
+        <button className="button primary small" disabled={busy || !canWrite || !recordable.length} onClick={() => void run(async signal => {
+          guard();
+          const response = await applyPendingSms(client, userId, recordable, signal);
+          if (signal.aborted) return;
+          setPending(null);
+          const refreshNotice = await refreshSmsLedger(store);
+          if (!signal.aborted) onServerWrite();
+          return `已入账 ${response.recorded_count} 笔，仍有 ${response.pending_count} 笔待确认。${refreshNotice}`;
+        })}>确认应用可入账记录</button>
+        <button className="button ghost small" disabled={busy} onClick={() => setPending(null)}>关闭预览</button>
+      </div>
+    </div>}
     {batch && <div className="sms-classification-preview"><h3>账本分类预览：{batch.changes.length} 笔</h3>{!batch.changes.length && <p>没有可补全分类的消费，账本没有变化。</p>}<ul>{batch.changes.map(change => <li key={change.id}><strong>{change.merchant}</strong><span>{categoryText(change.before)} → {categoryText(change.after)}</span><small>{change.reason}</small></li>)}</ul><div className="sms-tool-actions"><button className="button primary small" disabled={busy || !canWrite || !batch.changes.length} onClick={() => saveCategories()}>确认更新分类</button><button className="button ghost small" disabled={busy} onClick={() => setBatch(null)}>关闭预览</button></div></div>}
     <details className="sms-rule-editor">
       <summary>个人商户分类规则</summary>

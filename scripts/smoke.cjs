@@ -164,6 +164,119 @@ async function fixture(browser, mobile = false) {
   return { page, context, errors };
 }
 
+async function dailyWorkflow(browser) {
+  const { page, context, errors } = await fixture(browser, true);
+  try {
+    const entries = [
+      ["22T11:50", "桥边小馆", 3680, "食品酒水", "堂食聚餐"],
+      ["22T09:08", "北京轨道交通", 400, "交通出行", "公共交通"],
+      ["22T08:30", "街角咖啡", 1800, "食品酒水", "咖啡奶茶"],
+      ["21T19:30", "生活超市", 6850, "食品酒水", "食品采购"],
+      ["21T14:00", "周末书店", 7990, "学习培训", "教材"],
+      ["21T11:30", "上海联劝公益基金会", 100, "其他", "公益捐款"],
+      ["20T17:40", "街角咖啡", 2200, "食品酒水", "咖啡奶茶"],
+      ["18T10:20", "出行平台", 4270, "待分类"],
+      ["16T13:30", "房间收纳", 12800, "居住与家用", "日用品"],
+      ["14T13:30", "居家用品退款", 5600, "居住与家用", "日用品", "refund"],
+      ["13T10:20", "移动话费", 10000, "通讯", "手机话费与流量"],
+      ["11T10:30", "商场购物", 32500, "衣着与美妆", "衣物"],
+      ["10T12:20", "薪资到账", 1200000, "其他", "工资", "income"],
+      ["08T13:20", "本人转账", 550000, "待分类", "储蓄与投资 · 存入", "transfer"],
+      ["07T15:30", "社区超市", 18300, "食品酒水", "食品采购"],
+      ["06T20:15", "小城影院", 12500, "休闲娱乐", "电影演出"],
+      ["03T16:35", "朋友聚会", 28660, "食品酒水", "堂食聚餐"],
+      ["01T12:00", "出行平台", 5960, "交通出行", "打车"],
+      ["2026-09-19T13:20", "街角咖啡", 1500, "食品酒水", "咖啡奶茶"],
+      ["2026-09-17T08:00", "出差住宿", 135000, "居住与家用", "住宿"],
+      ["2026-09-13T09:30", "海边餐厅", 41200, "食品酒水", "堂食聚餐"],
+      ["2026-09-28T20:00", "酒店", 80000, "居住与家用", "住宿"],
+    ].map(([when, merchant, amountCents, category, subcategory, kind = "expense"], i) => ({
+      id: "daily-" + i, kind, date: when.length === 8 ? "2026-10-" + when : when, merchant, category, amountCents,
+      subcategory, source: "manual", note: "",
+    }));
+    await page.evaluate(({key, entries}) => localStorage.setItem(key, JSON.stringify({
+      version: 1, transactions: entries, billCheckedMonths: [], budgetCents: 450000,
+    })), {key: KEY, entries});
+    await page.reload({ waitUntil: "networkidle" });
+    const capture = async label => {
+      await noOverflow(page, label);
+      await page.screenshot({ path: path.join(ARTIFACTS, label + ".png"), animations: "disabled" });
+    };
+    const button = name => page.getByRole("button", { name, exact: true });
+    assert.match(await page.locator(".hero-change").innerText(), /较上月同期\s*少花\s*¥352\.90/);
+    assert.equal(await page.locator(".hero-balance dd").innerText(), "¥10,575.90");
+    await capture("overview-390");
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await capture("overview-1440");
+    await page.setViewportSize({ width: 320, height: 740 });
+    await capture("overview-320");
+    await button("上个月").click();
+    await noOverflow(page, "320px month controls");
+    await button("回到本月").click();
+    assert.equal(await page.locator("#month").inputValue(), "2026-10");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await button("查看本月收入明细").click();
+    assert.equal(await page.locator(".transaction-entry").count(), 1);
+    await button("清除筛选").click();
+    await capture("ledger-390");
+    const search = page.getByLabel("搜索商户、金额或备注", {exact:true});
+    await search.fill("街角咖啡");
+    const summary = page.locator(".ledger-summary");
+    assert.match(await summary.innerText(), /40\.00/);
+    await button("全部月份").click();
+    assert.match(await summary.innerText(), /55\.00/);
+    assert.equal(await page.locator(".transaction-entry").count(), 3);
+    await capture("search-390");
+    await search.fill("68.50");
+    assert.equal(await page.locator(".transaction-entry").count(), 1);
+    await button("清空搜索").click();
+    assert.equal(await page.locator(".transaction-entry").count(), 18);
+    await go(page, "总览", true);
+    await button("查看复盘").click();
+    await capture("review-390");
+    await button("本月节省在哪？").click();
+    const periods = page.locator(".review-periods button");
+    assert.equal(await periods.count(), 2);
+    await periods.nth(1).click();
+    const receipts = page.locator(".review-periods + .transaction-list");
+    assert.match(await receipts.innerText(), /出差住宿/);
+    assert.doesNotMatch(await receipts.innerText(), /酒店/, "exclude receipts after the comparison cutoff");
+    await periods.first().click();
+    assert.match(await receipts.innerText(), /房间收纳/);
+    await go(page, "设置", true);
+    await capture("settings-390");
+    await button("记一笔").click();
+    const editor = page.getByRole("dialog");
+    await editor.getByLabel("金额（元）").fill("15.90");
+    await editor.getByRole("button", {name:"街角咖啡"}).click();
+    assert.equal(await editor.getByLabel("二级分类（可选）").inputValue(), "咖啡奶茶");
+    assert.equal(await editor.getByLabel("金额（元）").inputValue(), "15.90");
+    await capture("entry-390");
+    await button("取消").click();
+    assert.equal((await data(page)).transactions.length, entries.length);
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.evaluate(key => {
+      const ledger = JSON.parse(localStorage.getItem(key));
+      ledger.transactions.find(entry => entry.kind === "income").amountCents = 1_000_000_000_000;
+      ledger.transactions[0].amountCents = 99_999_999_999;
+      localStorage.setItem(key, JSON.stringify(ledger));
+    }, KEY);
+    await page.reload({ waitUntil: "networkidle" });
+    await noOverflow(page, "320px large ledger balances");
+    const amounts = page.locator(".hero-amount, .hero-bottom dd");
+    assert.equal(await amounts.count(), 3);
+    assert(await amounts.evaluateAll(nodes => nodes.every(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getClientRects().length === 1;
+    })), "Keep large net spending, income and balance on one line each.");
+    assert.deepEqual(errors, []);
+    passed("daily views link to income and review, search across months and reuse a merchant without posting");
+  } finally {
+    await context.close();
+  }
+}
+
 async function transferPurposeAndDonationWorkflow(browser) {
   const { page, context, errors } = await fixture(browser, true);
   try {
@@ -214,7 +327,7 @@ async function transferPurposeAndDonationWorkflow(browser) {
     assert.match(await donationDetail.innerText(), /¥12[.]34/);
 
     await go(page, "账目", true);
-    const search = page.getByLabel("搜索商户或备注", { exact: true });
+    const search = page.getByLabel("搜索商户、金额或备注", { exact: true });
     for (const [query, expected] of [["代收代付", 2], ["储蓄与投资", 2], ["转回", 1], ["报销批次 MT-02", 1], ["旧转账归类", 1], ["公益捐款", 1]]) {
       await search.fill(query);
       assert.equal(await page.locator(".transaction-entry").count(), expected, query);
@@ -660,7 +773,7 @@ async function fullWorkflow(browser) {
 
     const exportMonth = page.getByRole("button", { name: "导出本月", exact: true });
     assert.equal(await exportMonth.isVisible(), false);
-    await expandDetails(page, "更多操作");
+    await page.locator(".transaction-list-more > summary").click();
     const csvDownload = page.waitForEvent("download");
     await exportMonth.click();
     const monthlyExport = await csvDownload;
@@ -867,9 +980,9 @@ async function localLifeDetailsAndEvidence(browser) {
       const details = await group.locator(".subcategory-row").evaluateAll(rows => rows.reduce((sum, row) => sum + Number(row.dataset.amountCents), 0));
       assert.equal(details, parent); assert.equal(parent, 3590);
       await go(page, "账目", mobile);
-      await page.getByPlaceholder("搜索商户、备注…").fill("堂食");
+      await page.getByPlaceholder("搜商户、金额、备注").fill("堂食");
       assert.equal(await page.locator(".transaction-row").count(), 2);
-      await page.getByPlaceholder("搜索商户、备注…").fill("美团");
+      await page.getByPlaceholder("搜商户、金额、备注").fill("美团");
       await transactionAction(page, captured.merchant);
       editor = page.getByRole("dialog");
       await expandDetails(editor, "更多信息");
@@ -940,15 +1053,15 @@ async function mobileCategoryChartWorkflow(browser) {
     await noOverflow(page, "320px category chart");
 
     await go(page, "账目", true);
-    await page.getByLabel("搜索商户或备注").fill("旧搜索");
-    await expandDetails(page, "筛选");
+    await page.getByLabel("搜索商户、金额或备注").fill("旧搜索");
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
     await page.getByLabel("筛选分类").selectOption("居住与家用");
     await page.getByLabel("筛选记录类型").selectOption("income");
     await go(page, "总览", true);
     await openPending.click();
     assert.equal(await page.getByLabel("筛选分类").isVisible(), true, "review action opens relevant ledger filters");
     assert.equal(await page.getByLabel("筛选分类").inputValue(), "待分类");
-    assert.equal(await page.getByLabel("搜索商户或备注").inputValue(), "");
+    assert.equal(await page.getByLabel("搜索商户、金额或备注").inputValue(), "");
     assert.equal(await page.getByLabel("筛选记录类型").inputValue(), "spending");
     const records = await page.locator(".transaction-row .transaction-title").allTextContents();
     assert.deepEqual(records.sort(), ["待整理消费", "待整理退款"]);
@@ -1423,6 +1536,7 @@ async function staleEditorRegression(browser) {
         : {}),
       args: ["--no-sandbox"],
     });
+    await dailyWorkflow(browser);
     await transferPurposeAndDonationWorkflow(browser);
     await visualReviewWorkflow(browser);
     await reviewNavigationWorkflow(browser);

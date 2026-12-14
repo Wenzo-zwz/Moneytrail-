@@ -365,6 +365,19 @@ async function overviewPendingSmsWorkflow(browser) {
     assert.equal(await page.getByRole("button", { name: /^批量核对/ }).count(), 0, "receipts requiring manual review must not expose a batch action");
     assert.equal(await page.getByRole("heading", { name: "接收与记录", exact: true }).count(), 0);
     await noOverflow(page, "393px focused SMS review");
+    assert(await group.getByText("群收款需确认是消费还是转账。", { exact: true }).isVisible());
+    assert(await group.getByText("2026-10-22 19:27", { exact: true }).isVisible());
+    assert.equal(await group.getByRole("button", { name: "采用推荐" }).count(), 0);
+    const original = group.getByText("查看短信原文", { exact: true });
+    const toggle = group.getByRole("button", { name: "核对并记录", exact: true });
+    const [rawBox, toggleBox] = await Promise.all([original.boundingBox(), toggle.boundingBox()]);
+    assert(rawBox.height >= 44 && toggleBox.height >= 44 && Math.abs(rawBox.y - toggleBox.y) < 1 && rawBox.x + rawBox.width < toggleBox.x);
+    assert.equal(await group.getByText(RAW, { exact: true }).isVisible(), false);
+    await original.click();
+    assert(await group.getByText(RAW, { exact: true }).isVisible());
+    assert(await group.getByText(/接收于 .*北京时间/).isVisible());
+    await original.click();
+    await page.screenshot({ path: path.join(ARTIFACTS, "pending-393.png"), animations: "disabled" });
 
     await group.getByRole("button", { name: "核对并记录", exact: true }).click();
     const dateField = group.getByLabel("交易时间", { exact: true });
@@ -427,6 +440,92 @@ async function overviewPendingSmsWorkflow(browser) {
   } finally { await context.close(); }
 }
 
+async function pendingSuggestionWorkflow(browser) {
+  const backend = mockBackend({ batchPending: true });
+  const receipts = backend.inboxes.get(OWNER);
+  // A newer parser returning a different amount must not populate a single receipt.
+  receipts[1].draft.amountCents++;
+  const { page, context, errors } = await fixture(browser, backend, { width: 393, sms: false });
+  try {
+    await login(page);
+    await page.getByRole("button", { name: "去确认", exact: true }).click();
+    const cards = page.locator(".sms-message.pending");
+    const adopt = card => card.getByRole("button", { name: "采用推荐", exact: true });
+    const first = cards.first();
+    await first.getByText("推荐 食品酒水 · 咖啡奶茶", { exact: true }).waitFor();
+    assert.equal(await adopt(cards.nth(1)).count(), 0);
+    assert.equal(await adopt(cards.nth(8)).count(), 0, "transfers never get expense suggestions");
+    assert.equal(await adopt(cards.nth(9)).count(), 0, "unclassified previews never become a recommendation");
+    await page.screenshot({ path: path.join(ARTIFACTS, "pending-suggestions-393.png"), animations: "disabled" });
+    await first.getByRole("button", { name: "核对并记录", exact: true }).click();
+    const category = first.getByRole("combobox", { name: /^分类/ });
+    assert.equal(await category.inputValue(), "待分类", "showing a suggestion cannot change the form");
+    const merchant = first.getByLabel("商户或用途", { exact: true });
+    await merchant.fill("改过的商户");
+    assert.equal(await adopt(first).count(), 0);
+    await category.selectOption("交通出行");
+    await merchant.fill("街角咖啡店");
+    assert.equal(await adopt(first).count(), 0);
+    assert.equal(await category.inputValue(), "交通出行");
+    await first.getByRole("button", { name: "收起核对", exact: true }).click();
+    assert(await first.getByText("已修改，待确认", { exact: true }).isVisible());
+    assert(await first.getByText("交通出行", { exact: true }).isVisible());
+
+    const transfer = cards.nth(3);
+    await transfer.getByRole("button", { name: "核对并记录", exact: true }).click();
+    await transfer.getByLabel("金额（元）", { exact: true }).fill("99.50");
+    await transfer.getByRole("combobox", { name: /^交易类型/ }).selectOption("transfer");
+    await transfer.getByLabel("转账用途", { exact: true }).selectOption("代收代付");
+    await transfer.getByLabel("资金方向", { exact: true }).selectOption("out");
+    await transfer.getByRole("button", { name: "收起核对", exact: true }).click();
+    assert(await transfer.getByText("¥99.50", { exact: true }).isVisible());
+    assert(await transfer.getByText("代收代付 · 代付", { exact: true }).isVisible());
+    assert(await transfer.getByText("转账，不计消费", { exact: true }).isVisible());
+    assert.equal(await adopt(transfer).count(), 0);
+    await page.getByRole("button", { name: "批量核对 6 笔", exact: true }).waitFor();
+    const third = cards.nth(2);
+    await adopt(third).click();
+    assert(await third.getByText("食品酒水 · 咖啡奶茶", { exact: true }).isVisible());
+    assert.equal(await third.getByRole("combobox", { name: /^分类/ }).inputValue(), "食品酒水");
+    assert.equal(await third.getByLabel("二级分类（可选）", { exact: true }).inputValue(), "咖啡奶茶");
+    assert.equal(await third.getByRole("checkbox", { name: "以后这家都这样分类", exact: true }).isChecked(), false);
+    assert.equal(backend.requests.filter(request => /\/moneytrail_sms_(apply_pending|confirm|confirm_with_rule)$/.test(request.path)).length, 0);
+    const receipt = receipts[2];
+    const expected = { ...receipt.draft, category: "食品酒水", subcategory: "咖啡奶茶" };
+    await third.getByRole("button", { name: "确认并记入账本", exact: true }).click();
+    await until(() => receipt.status === "recorded", "explicitly adopted classification");
+    assert.deepEqual(receipt.draft, expected);
+    assert.equal(backend.ledgers.get(OWNER).data.transactions.length, 2);
+    assert.deepEqual(errors, []); assert.deepEqual(backend.routeErrors, []);
+    passed("matching pending classifications can be adopted without overwriting edits, saving merchant rules or writing before confirmation");
+
+    const batch = count => page.getByRole("button", { name: `批量核对 ${count} 笔`, exact: true });
+    await batch(5).waitFor();
+    await first.getByRole("button", { name: "核对并记录", exact: true }).click();
+    assert.equal(await category.inputValue(), "交通出行", "another confirmation preserves an unsaved classification");
+    await first.getByRole("button", { name: "还原此条修改", exact: true }).click();
+    assert.equal(await category.inputValue(), "待分类");
+    await first.getByRole("button", { name: "收起核对", exact: true }).click();
+    await batch(6).click();
+    const dialog = page.getByRole("dialog", { name: "批量核对", exact: true });
+    assert.equal(await dialog.locator(".sms-batch-total output").innerText(), "已选合计 ¥101.00");
+    assert.equal(await dialog.locator(".sms-batch-items time").filter({ hasText: "19:13" }).count(), 0);
+    await dialog.getByRole("button", { name: "确认入账 6 笔", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const edited = cards.filter({ hasText: "代收代付 · 代付" });
+    await edited.getByRole("button", { name: "核对并记录", exact: true }).click();
+    assert.equal(await edited.getByLabel("金额（元）", { exact: true }).inputValue(), "99.50");
+    assert.equal(await edited.getByRole("combobox", { name: /^交易类型/ }).inputValue(), "transfer");
+    const applied = backend.requests.find(request => request.path.endsWith("/moneytrail_sms_apply_pending"));
+    assert.equal(applied.body.p_items.length, 6);
+    assert(!applied.body.p_items.some(item => item.id === receipts[3].id));
+    assert.equal(receipts[3].status, "pending");
+    assert.equal(receipts[3].draft.amountCents, 1600);
+    assert.deepEqual(errors, []); assert.deepEqual(backend.routeErrors, []);
+    passed("pending edits survive a single confirmation and cannot be overwritten by batch posting until explicitly restored");
+  } finally { await context.close(); }
+}
+
 async function overviewPendingBatchWorkflow(browser) {
   const backend = mockBackend({ batchPending: true });
   const eligibleIds = backend.inboxes.get(OWNER).slice(0, 8).map(item => item.id);
@@ -451,6 +550,16 @@ async function overviewPendingBatchWorkflow(browser) {
     assert.equal(pendingWrites().length, 0, "opening batch review must not write any receipts");
     assert.deepEqual(backend.ledgers.get(OWNER).data.transactions, [manual]);
     assert.equal(await dialog.locator(".sms-batch-group").count(), 3, "the same merchant can have separate expense subcategories");
+    const selectedTotal = dialog.locator(".sms-batch-total output");
+    assert.equal(await selectedTotal.innerText(), "已选合计 ¥131.00");
+    await dialog.getByRole("button", { name: "清空选择", exact: true }).click();
+    assert.equal(await selectedTotal.innerText(), "已选合计 ¥0.00");
+    assert(await confirm(0).isDisabled());
+    await dialog.getByRole("button", { name: "全选", exact: true }).click();
+    assert.equal(await selectedTotal.innerText(), "已选合计 ¥131.00");
+    assert(await confirm(8).isEnabled());
+    assert.equal(pendingWrites().length, 0);
+    await page.screenshot({ path: path.join(ARTIFACTS, "pending-batch-320.png"), animations: "disabled" });
     for (const merchant of ["财付通-群收款", "本人账户互转", "未分类商户"]) {
       assert.equal(await dialog.getByText(merchant, { exact: true }).count(), 0, `${merchant} must remain outside the batch`);
     }
@@ -479,6 +588,7 @@ async function overviewPendingBatchWorkflow(browser) {
     assert(await coffee.evaluate(input => input.indeterminate || input.getAttribute("aria-checked") === "mixed"));
     assert.equal(pendingWrites().length, 0);
 
+    assert.equal(await selectedTotal.innerText(), "已选合计 ¥85.00", "total follows partial merchant selections");
     await confirm(5).click();
     await dialog.waitFor({ state: "hidden" });
     await page.getByText("已入账 5 笔，剩余 7 条待确认。", { exact: true }).waitFor();
@@ -935,11 +1045,13 @@ async function incomeWorkflow(browser, width) {
     assert.deepEqual(await salaryCategory.locator("option").allTextContents(), ["工资", "亲友赠与", "交易收入", "其他收入"]);
     assert.equal(await salaryCategory.inputValue(), "工资");
     assert.equal(await salary.getByRole("combobox", { name: /^(分类|一级分类|二级分类)/ }).count(), 0, "income uses only the income category selector");
-    assert.equal(await salary.locator(".sms-remember").count(), 0, "income must not teach an expense merchant rule");
+    const remember = salary.getByRole("checkbox", { name: "以后这家都这样分类", exact: true });
+    assert(await remember.isVisible() && await remember.isDisabled() && !await remember.isChecked(), "income cannot teach an expense merchant rule");
     await noOverflow(page, `${width}px income candidate and confirmation form`);
     if (width === 320) await salary.screenshot({ path: path.join(ARTIFACTS, "income-candidate-320.png"), animations: "disabled" });
     const original = clone(backend.ledgers.get(OWNER).data);
-    const unknown = page.locator(".sms-message").filter({ has: page.getByRole("heading", { name: "需要手动核对的银行短信", exact: true }) });
+    const unknown = page.locator(".sms-message.pending").filter({ hasText: "未能识别完整交易，请手动核对。" });
+    assert(await unknown.getByRole("heading", { name: "需要手动核对的银行短信", exact: true }).isVisible());
     await unknown.getByRole("button", { name: "核对并记录", exact: true }).click();
     const unknownType = unknown.getByRole("combobox", { name: /^交易类型/ });
     assert.equal(await unknownType.inputValue(), "", "unverified raw income must not default to an expense or infer its type");
@@ -947,6 +1059,7 @@ async function incomeWorkflow(browser, width) {
     await unknown.getByLabel("金额（元）", { exact: true }).fill("1000.00");
     await unknown.getByLabel("交易时间", { exact: true }).fill("2026-10-22T15:20");
     await unknown.getByLabel("商户或用途", { exact: true }).fill("人工核对的收入");
+    assert(await unknown.getByRole("heading", { name: "人工核对的收入", exact: true }).isVisible());
     await unknown.getByRole("button", { name: "确认并记入账本", exact: true }).click();
     assert.equal(await unknownType.evaluate(element => element.validity.valueMissing), true);
     assert.equal(backend.requests.filter(request => request.path.endsWith("moneytrail_sms_confirm")).length, 0, "the type must be selected before confirmation can send a request");
@@ -1151,12 +1264,14 @@ async function ledgerRefreshFailureWorkflow(browser, batch = false) {
     browser = await chromium.launch({ headless: true, ...(process.env.MONEYTRAIL_CHROMIUM_PATH ? { executablePath: process.env.MONEYTRAIL_CHROMIUM_PATH } : {}), args: ["--no-sandbox"] });
     const suite = process.env.MONEYTRAIL_SMS_SMOKE_SUITE;
     if (suite === "batch-review") {
+      await pendingSuggestionWorkflow(browser);
       await overviewPendingBatchWorkflow(browser);
     } else {
       for (const width of [320, 393, 1440]) await incomeWorkflow(browser, width);
       await refundLinkWorkflow(browser);
       if (suite !== "income") {
         await overviewPendingSmsWorkflow(browser);
+        await pendingSuggestionWorkflow(browser);
         await overviewPendingBatchWorkflow(browser);
         await receiptReviewWorkflow(browser);
         await iphonePreferencesWorkflow(browser);

@@ -1,5 +1,5 @@
-import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowLeft, ArrowUp, ChevronRight } from "lucide-react";
 import { EXPENSE_CATEGORIES, EXPENSE_DETAILS } from "../lib/expenseCategories";
 import { formatMoney, normalizeTransactionCategory, parseAmount, summarize, type Transaction } from "../lib/ledger";
 import {
@@ -72,6 +72,12 @@ function reviewTotal(transactions: Transaction[], month: string, through: string
 
 const formatPercent = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 
+function BillAmount({ label, cents }: { label: string; cents: number }) {
+  const amount = formatMoney(cents);
+  const style = amount.length > 10 ? { fontSize: `clamp(12px, ${162 / amount.length}cqi, 39px)` } : undefined;
+  return <p className="review-bill-amount" style={style}><span className="sr-only">{label} </span>{amount}</p>;
+}
+
 function BillComparison({ netCents, priorNetCents, period, unavailable }: {
   netCents: number;
   priorNetCents: number | null;
@@ -106,13 +112,13 @@ function ReviewSpendingRow({ row, period, expanded, controls, onToggle, children
   const monthlyRemaining = row.monthlyReferenceCents === null ? null : row.monthlyReferenceCents - row.currentNetCents;
 
   return <div className={`review-spend-entry${row.subcategory ? " review-detail" : ""}`}>
-    <div className="review-spend-heading">
+    <div className="review-spend-heading" data-long={Math.max(Math.abs(row.currentNetCents), Math.abs(difference), row.monthlyReferenceCents ?? 0) >= 10_000_000}>
       <button className="button ghost small" type="button" aria-expanded={expanded} aria-controls={expanded ? controls : undefined} onClick={onToggle}>
         <ChevronRight size={15} aria-hidden="true" />{row.subcategory || row.category}
       </button>
       <dl className="review-row-values">
         <div><dt>净支出</dt><dd>{formatMoney(row.currentNetCents)}</dd></div>
-        {period && <div><dt>较{period}</dt><dd className={difference > 0 ? "text-danger" : undefined}>{signedMoney(difference)}</dd></div>}
+        {period && <div><dt>较{period}</dt><dd data-direction={difference > 0 ? "up" : difference < 0 ? "down" : undefined}>{signedMoney(difference)}</dd></div>}
         {row.monthlyReferenceCents !== null && monthlyRemaining !== null && <>
           <div><dt>月参考</dt><dd>{formatMoney(row.monthlyReferenceCents)}</dd></div>
           <div><dt>{monthlyRemaining < 0 ? "超预算" : "月剩余"}</dt><dd className={monthlyRemaining < 0 ? "text-danger" : undefined}>{formatMoney(Math.abs(monthlyRemaining))}</dd></div>
@@ -121,6 +127,46 @@ function ReviewSpendingRow({ row, period, expanded, controls, onToggle, children
     </div>
     {children}
   </div>;
+}
+
+type ReceiptPeriod = {
+  month: string;
+  through: string;
+  netCents: number;
+  items: Transaction[];
+};
+
+export function ReviewReceipts({ periods, renderTransaction }: {
+  periods: ReceiptPeriod[];
+  renderTransaction?: (transaction: Transaction) => ReactNode;
+}) {
+  const [chosenMonth, setChosenMonth] = useState<string>();
+  const listId = useId();
+  const active = periods.find(period => period.month === chosenMonth)
+    ?? periods.find(period => period.items.length) ?? periods[0];
+  if (!active) return null;
+  return <>
+    <div className="review-periods" role="group" aria-label="按月份查看账目">
+      {periods.map(period => {
+        const { month, through, items, netCents } = period;
+        const refunds = items.filter(item => item.kind === "refund");
+        const summary = <>
+          <span>{periodLabel(month, through)}<span className="review-period-count">
+            {items.length - refunds.length} 笔支出{refunds.length > 0 && ` · ${refunds.length} 笔退款 ${formatMoney(refunds.reduce((sum, item) => sum + item.amountCents, 0))}`}
+          </span></span>
+          <strong><span className="sr-only">净支出 </span>{formatMoney(netCents)}</strong>
+        </>;
+        return periods.length === 1 ? <div key={month} className="review-detail-period">{summary}</div> :
+          <button key={month} type="button" className="review-detail-period" aria-pressed={active === period}
+            aria-controls={listId} onClick={() => setChosenMonth(month)}>{summary}</button>;
+      })}
+    </div>
+    <div className="transaction-list" id={listId} aria-label={periodLabel(active.month, active.through)} role="region">
+      {active.items.length ? active.items.map(item => renderTransaction ? <div key={item.id}>{renderTransaction(item)}</div> : <div className="review-transaction-line" key={item.id}>
+        <span>{item.date.slice(5, 10)} · {item.merchant}</span><span>{item.kind === "refund" ? "+" : "−"}{formatMoney(item.amountCents)}</span>
+      </div>) : <p className="help-text">此分类在所选期间没有账目。</p>}
+    </div>
+  </>;
 }
 
 export function MonthlyReview({ month, today, transactions, budgets, checkedMonths = NO_CHECKED_MONTHS, onEditAnnualBudget, onEditNextMonth, onReviewMonth, onReviewUnclassified, renderTransaction }: ReviewData & {
@@ -135,7 +181,22 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [trendRange, setTrendRange] = useState<ReviewTrendRange>();
   const [movementMonth, setMovementMonth] = useState<string>();
+  const [trendVisit, setTrendVisit] = useState<{ from: string; to: string }>();
+  const billsRegion = useRef<HTMLElement>(null);
+  const trendRegion = useRef<HTMLElement>(null);
   const detailRegion = useRef<HTMLElement>(null);
+  const jumpTarget = useRef<"bills" | "trend" | "details" | null>(null);
+  useLayoutEffect(() => {
+    if (trendVisit && trendVisit.to !== month) setTrendVisit(undefined);
+  }, [month, trendVisit]);
+  // Wait for the new month or category list to render before scrolling to it.
+  useLayoutEffect(() => {
+    if (!jumpTarget.current) return;
+    const region = { bills: billsRegion, trend: trendRegion, details: detailRegion }[jumpTarget.current].current;
+    jumpTarget.current = null;
+    region?.focus({ preventScroll: true });
+    region?.scrollIntoView({ block: "start" });
+  });
   const detailsId = useId();
   const currentMonth = today.slice(0, 7);
   const isFuture = month > currentMonth;
@@ -161,7 +222,7 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
   const priorUnclassified = prior.categories.find(category => category.category === "待分类")?.amountCents ?? 0;
   const unclassifiedChange = canCompare ? unclassified - priorUnclassified : 0;
   const largestOverrun = report.rows.reduce<{ label: string; amount: number } | null>((largest, row) => {
-    if (row.monthlyReferenceCents === null) return largest;
+    if (row.monthlyReferenceCents === null || (selectedCategory !== null && row.category !== selectedCategory)) return largest;
     const amount = row.currentNetCents - row.monthlyReferenceCents;
     return amount > (largest?.amount ?? 0) ? { label: row.subcategory ?? row.category, amount } : largest;
   }, null);
@@ -189,20 +250,31 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
     setSelectedCategory(category);
     setDetail({ month, key: category === null ? null : scopeKey({ category }) });
   }
+  function showTrendMonth(nextMonth: string) {
+    if (!onReviewMonth) return;
+    setTrendVisit({ from: month, to: nextMonth });
+    jumpTarget.current = "bills";
+    onReviewMonth(nextMonth);
+  }
+  function returnToTrend() {
+    if (!onReviewMonth || !trendVisit) return;
+    setTrendVisit(undefined);
+    jumpTarget.current = "trend";
+    onReviewMonth(trendVisit.from);
+  }
+  const driver = movement ? findLargestReviewChange(rows, netChange) : undefined;
+  const lead = movement !== 0 && Math.sign(unclassifiedChange) === movement
+    && (!driver || Math.abs(unclassifiedChange) > Math.abs(driver.deltaCents))
+    ? { category: "待分类", deltaCents: unclassifiedChange } : driver;
   function openBillDetails() {
-    const driver = movement ? findLargestReviewChange(rows, netChange) : undefined;
-    const unclassifiedLeads = movement !== 0 && Math.sign(unclassifiedChange) === movement
-      && (!driver || Math.abs(unclassifiedChange) > Math.abs(driver.deltaCents));
-    const leadCategory = unclassifiedLeads ? "待分类" : driver?.category;
+    jumpTarget.current = "details";
     setMovementMonth(month);
     setSelectedCategory(null);
-    setDetail({ month, key: leadCategory ? scopeKey({ category: leadCategory }) : null });
-    detailRegion.current?.focus({ preventScroll: true });
-    detailRegion.current?.scrollIntoView({ block: "start" });
+    setDetail({ month, key: lead ? scopeKey(lead) : null });
   }
   const periods = selected ? [
-    { month, through: report.currentThrough },
-    ...(hasPrior ? [{ month: report.priorMonth, through: report.priorThrough }] : []),
+    { month, through: report.currentThrough, netCents: selected.currentNetCents },
+    ...(hasPrior ? [{ month: report.priorMonth, through: report.priorThrough, netCents: selected.priorNetCents }] : []),
   ].map(period => ({
     ...period,
     items: transactions.filter(transaction => {
@@ -218,17 +290,7 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
   const subcategoryDetailsId = `${detailsId}-subcategory`;
   const receipts = selected && <>
     {selected.annualCapCents !== null && <p className="help-text">年度预算 {formatMoney(selected.annualCapCents)} · 年度净支出 {formatMoney(selected.yearNetCents)} · 年度剩余 {formatMoney(selected.annualRemainingCents ?? 0)}</p>}
-    {periods.map(({ month: period, through, items }, index) => {
-      const refunds = items.filter(item => item.kind === "refund");
-      return <section key={period} className="review-detail-period">
-        <p className="help-text"><strong>{periodLabel(period, through)}</strong>
-          {" · "}{items.length - refunds.length} 笔支出 · {refunds.length} 笔退款 {formatMoney(refunds.reduce((sum, refund) => sum + refund.amountCents, 0))}
-        </p>
-        {index === 0 && (items.length ? items.map(item => renderTransaction ? <div key={item.id}>{renderTransaction(item)}</div> : <div className="review-transaction-line" key={item.id}>
-          <span>{item.date.slice(5, 10)} · {item.merchant}</span><span>{item.kind === "refund" ? "+" : "−"}{formatMoney(item.amountCents)}</span>
-        </div>) : <p className="help-text">此分类在所选期间没有账目。</p>)}
-      </section>;
-    })}
+    <ReviewReceipts key={`${month}-${selectedKey}`} periods={periods} renderTransaction={renderTransaction} />
   </>;
   const currentYear = Number(currentMonth.slice(0, 4));
   const annualYear = Math.min(Math.max(currentYear, selectedYear), currentYear + 1);
@@ -236,32 +298,43 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
 
   return <section className="review-card" aria-label="月度复盘">
     {isFuture ? <div className="panel"><p className="help-text">本月尚未开始。</p></div> : <>
-    <section className="panel review-bills" aria-label="月度和年度账单">
+    <section className="panel review-bills" aria-label="月度和年度账单" ref={billsRegion} tabIndex={-1}>
+      {trendVisit?.to === month && onReviewMonth && <button className="button ghost small review-back-to-trend" type="button" onClick={returnToTrend}>
+        <ArrowLeft size={15} aria-hidden="true" />返回 {monthName(trendVisit.from)}趋势图
+      </button>}
       <div className="review-bill">
         <h2 className="review-bill-label">{Number(month.slice(5, 7))}月账单</h2>
-        <p className="review-bill-amount"><span className="sr-only">月度净支出 </span>{formatMoney(actual.netCents)}</p>
+        <BillAmount label="月度净支出" cents={actual.netCents} />
         <BillComparison netCents={actual.netCents} priorNetCents={canCompare ? prior.netCents : null}
           period={priorMonthPeriod} unavailable={hasCurrent ? `${priorMonthPeriod}暂无账单` : "本月暂无账单"} />
         <p className="review-bill-balance">本月结余 <span>{formatMoney(actual.incomeCents - actual.netCents)}</span></p>
       </div>
       <div className="review-bill review-bill--annual">
         <h2 className="review-bill-label">{selectedYear} 年度账单</h2>
-        <p className="review-bill-amount"><span className="sr-only">年度净支出 </span>{formatMoney(yearBill.netCents)}</p>
+        <BillAmount label="年度净支出" cents={yearBill.netCents} />
         <BillComparison netCents={yearBill.netCents} priorNetCents={yearBill.hasRecords ? yearBill.priorNetCents : null}
           period={priorYearPeriod} unavailable={yearBill.hasRecords ? `${priorYearPeriod}暂无账单` : "本年暂无账单"} />
         <p className="review-bill-balance">年度结余 <span>{formatMoney(yearBill.incomeCents - yearBill.netCents)}</span></p>
       </div>
-      <button className="review-bill-link" type="button" onClick={openBillDetails}>
-        {detailsLabel} <ChevronRight size={15} aria-hidden="true" />
+      <button className="review-bill-link" type="button" onClick={openBillDetails} aria-label={detailsLabel}
+        aria-describedby={lead ? `${detailsId}-lead` : undefined}>
+        {detailsLabel}
+        {lead && <span id={`${detailsId}-lead`}>{lead.category} <strong data-direction={movement > 0 ? "up" : "down"}>{signedMoney(lead.deltaCents)}</strong></span>}
+        <ChevronRight size={15} aria-hidden="true" />
       </button>
     </section>
       <SpendingDonut
+        key={`donut-${month}`}
         slices={slices}
         selectedCategory={selectedCategory}
         onSelect={focusCategory}
+        onViewDetails={() => { jumpTarget.current = "details"; focusCategory(selectedCategory); }}
         refundCents={actual.refundCents}
       />
       <SpendingTrend
+        key={`trend-${month}`}
+        ref={trendRegion}
+        reviewMonth={month}
         points={trendPoints}
         range={range}
         maxMonth={currentMonth}
@@ -269,13 +342,18 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
         categoryOptions={EXPENSE_CATEGORIES}
         onSelectCategory={focusCategory}
         onRangeChange={setTrendRange}
-        onOpenMonth={onReviewMonth}
+        onResetRange={trendRange ? () => setTrendRange(undefined) : undefined}
+        onOpenMonth={onReviewMonth && showTrendMonth}
         throughDate={today}
       />
     <section className="panel review-details" aria-label="分类明细" ref={detailRegion} tabIndex={-1}>
       <div className="review-details-heading">
         <h2 className="panel-title">{selectedCategory === null ? "分类明细" : `${selectedCategory} · 分类明细`}</h2>
         {selectedCategory !== null && <button className="button ghost small" type="button" onClick={() => focusCategory(null)}>查看全部分类</button>}
+        {selectedCategory === null && <button className="button ghost small" type="button" onClick={() => {
+          billsRegion.current?.focus({ preventScroll: true });
+          billsRegion.current?.scrollIntoView({ block: "start" });
+        }}><ArrowUp size={15} aria-hidden="true" />返回账单</button>}
       </div>
     {selectedCategory === null && <details className="review-income-details">
       <summary className="review-disclosure">收入与收支对比</summary>
@@ -291,7 +369,7 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
       <p>{largestOverrun.label}超预算 {formatMoney(largestOverrun.amount)}</p>
       {canAdjustNext && <button className="button ghost small" type="button" onClick={() => onEditNextMonth(month)}>调整下月计划</button>}
     </div>}
-    {(actual.uncategorizedCount > 0 || unclassifiedChange !== 0) && <div className="review-key-insight">
+    {(selectedCategory === null || selectedCategory === "待分类") && (actual.uncategorizedCount > 0 || unclassifiedChange !== 0) && <div className="review-key-insight">
       <p>待分类净支出 {formatMoney(unclassified)}{unclassifiedChange !== 0 && ` · 较${priorMonthPeriod} ${signedMoney(unclassifiedChange)}`}</p>
       {actual.uncategorizedCount > 0 && onReviewUnclassified && <button className="button ghost small" type="button" onClick={onReviewUnclassified}>去整理</button>}
     </div>}

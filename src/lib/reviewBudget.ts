@@ -165,16 +165,9 @@ function formatDay(month: string, day: number): string {
   return `${month}-${String(day).padStart(2, "0")}`;
 }
 
-export function buildBudgetReview(
-  transactions: readonly Transaction[], budgets: readonly AnnualBudget[], selectedMonth: string, today: string, mode?: "equal" | "full",
-): BudgetReview {
+export function reviewPeriod(selectedMonth: string, today: string, mode?: "equal" | "full") {
   if (!MONTH.test(selectedMonth) || !isValidLocalDateTime(`${today}T00:00`)) throw new Error("复盘日期无效。");
-  const year = Number(selectedMonth.slice(0, 4));
   const priorMonth = formatMonth(monthBoundary(selectedMonth, -1, 1));
-  const nextDate = monthBoundary(selectedMonth, 1, 1);
-  const nextMonth = formatMonth(nextDate);
-  const nextYear = nextDate.getUTCFullYear();
-  const monthsRemaining = 12 - nextDate.getUTCMonth();
   const isMonthToDate = today.startsWith(`${selectedMonth}-`);
   const currentEnd = formatDay(selectedMonth, lastDay(selectedMonth));
   const currentThrough = today < currentEnd ? today : currentEnd;
@@ -182,6 +175,18 @@ export function buildBudgetReview(
     ? Math.min(lastDay(priorMonth), Number(currentThrough.slice(-2))) : lastDay(priorMonth);
   const priorEnd = formatDay(priorMonth, priorDay);
   const priorThrough = today < priorEnd ? today : priorEnd;
+  return { currentThrough, priorMonth, priorThrough, isMonthToDate };
+}
+
+export function buildBudgetReview(
+  transactions: readonly Transaction[], budgets: readonly AnnualBudget[], selectedMonth: string, today: string, mode?: "equal" | "full",
+): BudgetReview {
+  const { currentThrough, priorMonth, priorThrough, isMonthToDate } = reviewPeriod(selectedMonth, today, mode);
+  const year = Number(selectedMonth.slice(0, 4));
+  const nextDate = monthBoundary(selectedMonth, 1, 1);
+  const nextMonth = formatMonth(nextDate);
+  const nextYear = nextDate.getUTCFullYear();
+  const monthsRemaining = 12 - nextDate.getUTCMonth();
 
   const totals = new Map<string, BudgetScope & Spending>();
   const forScope = (scope: BudgetScope) => {

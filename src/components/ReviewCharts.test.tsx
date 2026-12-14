@@ -32,6 +32,34 @@ describe("spending composition", () => {
     expect(path.match(/A /g)).toHaveLength(4);
   });
 
+  it("draws a near-complete ring even when SVG rounds the two endpoints to the same coordinate", () => {
+    const html = renderToStaticMarkup(<SpendingDonut
+      slices={[{ category: "食品酒水", amountCents: 10_000_000_000 }, { category: "其他", amountCents: 1 }]}
+      selectedCategory={null}
+      onSelect={() => {}}
+      refundCents={0}
+    />);
+    const path = html.match(/<path[^>]+d="([^"]+)"/)?.[1] ?? "";
+    expect(path.match(/A /g)).toHaveLength(4);
+    expect(html).toContain("&gt;99.9%");
+    expect(html).toContain("不足 0.1%");
+  });
+
+  it("keeps all wedges available with a short legend and gives the selected category a direct detail action", () => {
+    const html = renderToStaticMarkup(<SpendingDonut
+      slices={["食品酒水", "交通出行", "通讯", "医疗保健"].map(category => ({ category, amountCents: 5_000 }))}
+      selectedCategory="医疗保健"
+      onSelect={() => {}}
+      onViewDetails={() => {}}
+      refundCents={0}
+    />);
+    expect(html.match(/class="review-donut-wedge"/g)).toHaveLength(4);
+    expect(html.match(/class="review-legend-name"/g)).toHaveLength(3);
+    expect(html).toContain("展开其余 1 类");
+    expect(html).toContain('aria-label="查看医疗保健明细"');
+    expect(html).toContain("清除分类");
+  });
+
   it("shows an empty state when the month has refunds only", () => {
     const html = renderToStaticMarkup(<SpendingDonut slices={[]} selectedCategory={null} onSelect={() => {}} refundCents={500} />);
     expect(html).toContain("本月暂无支出");
@@ -79,6 +107,18 @@ describe("spending trend", () => {
     expect(html).toContain('data-from="2026-02" data-to="2026-03"');
     expect(html).toContain("截至 12 日");
     expect(html).not.toContain("NaN");
+  });
+
+  it("marks the active review month within a custom range and offers a way to clear the range", () => {
+    const html = renderToStaticMarkup(<SpendingTrend {...base} reviewMonth="2026-02" onResetRange={() => {}} points={[
+      { month: "2026-02", amountCents: 22_000, isPartial: false },
+      { month: "2026-03", amountCents: 26_000, isPartial: true },
+    ]} />);
+    expect(html).toContain("还原区间");
+    expect(html).toContain("2025-12 至 2026-03");
+    expect(html).toMatch(/data-month="2026-02"[^>]+aria-pressed="true"/);
+    expect(html).toMatch(/<strong>¥220.00<\/strong>/);
+    expect(html).not.toContain("查看该月复盘");
   });
 
   it("keeps a readable zero axis when a small refund is below zero", () => {
