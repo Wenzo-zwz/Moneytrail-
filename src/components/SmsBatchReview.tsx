@@ -48,7 +48,9 @@ export default function SmsBatchReview({ items, selectedIds, onChange, onClose, 
   const titleId = useId();
   const descriptionId = useId();
   const groups = groupItems(items);
-  const selectedCount = items.filter(item => selectedIds.has(item.id)).length;
+  const selected = items.filter(item => selectedIds.has(item.id));
+  const selectedCents = selected.reduce((sum, item) => sum + item.draft.amountCents, 0);
+  const allSelected = selected.length === items.length;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -140,10 +142,15 @@ export default function SmsBatchReview({ items, selectedIds, onChange, onClose, 
     <footer className="sms-batch-footer">
       {error && <p className="sms-batch-error" role="alert">{error}</p>}
       {busy && <p className="sms-batch-status" role="status">正在入账…</p>}
+      <div className="sms-batch-total">
+        <output><span>已选合计</span> {formatMoney(selectedCents)}</output>
+        <button type="button" className="button ghost small" disabled={busy || !items.length}
+          onClick={() => changeItems(items, !allSelected)}>{allSelected ? "清空选择" : "全选"}</button>
+      </div>
       <div className="sms-batch-actions">
         <button className="button ghost" type="button" onClick={onClose} disabled={busy}>取消</button>
-        <button className="button primary" type="button" onClick={onConfirm} disabled={busy || !canConfirm || selectedCount === 0}>
-          确认入账 {selectedCount} 笔
+        <button className="button primary" type="button" onClick={onConfirm} disabled={busy || !canConfirm || selected.length === 0}>
+          确认入账 {selected.length} 笔
         </button>
       </div>
     </footer>

@@ -1,54 +1,72 @@
 .review-chart {
-  --review-chart-surface: #1e1c1e;
+  --review-chart-surface: var(--surface, #1a191c);
+  container-type: inline-size;
   min-width: 0;
-  padding: 16px;
+  padding: clamp(16px, 2.5vw, 24px);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 16px;
   background: var(--review-chart-surface);
 }
 
-.review-chart .panel-subtitle { margin-top: 4px; }
+.review-chart-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.review-chart-heading .button.small { min-width: 44px; padding-inline: 5px; }
+.review-chart .panel-subtitle { margin-top: 1px; }
 .review-chart-empty { color: var(--muted); font-size: 12px; margin: 20px 0 4px; }
-.review-donut-ring { margin: 10px auto 4px; position: relative; width: min(100%, 240px); }
-.review-donut-ring svg, .review-trend-plot { width: 100%; height: auto; display: block; }
+.review-donut-ring { margin: 0 auto; position: relative; width: min(100%, 202px); }
+.review-donut-ring > svg, .review-trend-plot { width: 100%; height: auto; display: block; }
 .review-donut-wedge { cursor: pointer; transition: transform .22s cubic-bezier(.24,.8,.26,1); }
-.review-donut-wedge path { stroke: var(--review-chart-surface); stroke-width: 1; }
+.review-donut-wedge path { stroke: var(--review-chart-surface); stroke-width: 2; }
 .review-donut-wedge:focus-visible { outline: none; }
 .review-donut-wedge:focus-visible path { stroke: #f0e2d4; stroke-width: 2; }
 .review-donut-center {
   position: absolute;
-  inset: 32% 21%;
+  inset: 26%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 2px;
   pointer-events: none;
   text-align: center;
   overflow-wrap: anywhere;
 }
 
-.review-donut-center strong { font-size: clamp(14px, 5vw, 21px); color: #ede3d9; font-variant-numeric: tabular-nums; }
-.review-donut-center span, .review-donut-center small { color: var(--muted); font-size: 11px; }
-.review-donut-legend { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+.review-donut-center strong { font-size: 16px; line-height: 1.2; color: #ede3d9; font-variant-numeric: tabular-nums; }
+.review-donut-center span, .review-donut-center small { color: var(--muted); font-size: 12px; }
+.review-donut-details {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ead1a9;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.review-donut-details::after { position: absolute; inset: 0; border-radius: 50%; content: ""; }
+.review-donut-legend { list-style: none; padding: 0; margin: 0; display: grid; }
 .review-donut-legend button {
   width: 100%;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto minmax(34px, auto);
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.5fr) 56px;
   gap: 8px;
   align-items: center;
   min-height: 44px;
-  padding: 5px 8px;
+  padding: 5px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: #ded7cf;
   text-align: right;
-  font-size: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.review-donut-legend button:hover, .review-donut-legend button[aria-pressed="true"] { background: #332b27; border-color: #574638; }
-.review-donut-legend small { color: #bfb6ac; }
+.review-donut-legend button:hover, .review-donut-legend button[aria-pressed="true"] { background: rgb(224 194 148 / 9%); }
+.review-donut-legend small { color: #bfb6ac; font-size: 12px; }
+.review-legend-toggle { width: 100%; margin-bottom: -5px; }
+.review-legend-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .review-legend-dot { border-radius: 50%; width: 8px; height: 8px; }
 .review-legend-name { text-align: left; overflow-wrap: anywhere; }
 
@@ -59,7 +77,9 @@
   color: var(--muted);
   font-size: 12px;
 }
-.review-trend-category { margin: 12px 0; }
+.review-trend-category { margin: 18px 0 0; display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.review-trend-controls { display: flex; flex-shrink: 0; gap: 5px; }
+.review-trend-date-panel { margin: 10px 0 12px; }
 .review-trend-category select, .review-trend-dates input {
   width: 100%;
   min-width: 0;
@@ -67,7 +87,7 @@
   padding: 5px 7px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: #251f21;
+  background: var(--surface-raised, #202024);
   color: #e5ded7;
   font-size: max(16px, 1em);
 }
@@ -78,8 +98,8 @@
   gap: 8px;
 }
 .review-trend-error { grid-column: 1 / -1; margin: 0; color: #ebaaa4; font-size: 12px; }
-.review-trend-plot { margin: 12px auto 0; max-width: 560px; }
-.review-trend-plot text { fill: #bdb2a7; font-size: 14px; font-variant-numeric: tabular-nums; }
+.review-trend-plot { margin: 18px auto; max-width: 560px; }
+.review-trend-plot text { fill: #bdb7b0; font-size: 16px; font-variant-numeric: tabular-nums; }
 .review-trend-guide, .review-trend-zero { vector-effect: non-scaling-stroke; }
 .review-trend-guide { stroke: #343038; }
 .review-trend-zero { stroke: #59515b; }
@@ -90,14 +110,24 @@
 .review-trend-point:focus-visible { outline: none; }
 .review-trend-point:focus-visible circle { stroke: #f8eee0; }
 .review-trend-readout { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
+.review-trend-readout .button.small { padding-inline: 0; }
 .review-trend-readout > div { display: grid; gap: 3px; min-width: 0; }
 .review-trend-readout span { color: var(--muted); font-size: 12px; }
 .review-trend-readout strong { font-size: 17px; color: #e5ded7; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 @media (max-width: 600px) {
-  .review-chart { padding: 12px; }
   .review-trend-dates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); }
   .review-trend-dates > button { grid-column: 1 / -1; justify-self: start; }
+}
+@media (max-width: 360px) {
+  .review-chart { padding: 13px; }
+  .review-donut-legend button { gap: 5px; font-size: 12px; padding-inline: 2px; }
+}
+@container (width < 300px) {
+  .review-trend-plot text { font-size: 19px; }
+}
+@container (width >= 410px) {
+  .review-trend-plot text { font-size: 13px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

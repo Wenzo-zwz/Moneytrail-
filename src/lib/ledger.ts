@@ -84,13 +84,14 @@ export function parseAmount(value: string): number | null {
     : null;
 }
 
+const yuan = new Intl.NumberFormat("zh-CN", {
+  style: "currency",
+  currency: "CNY",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 export function formatMoney(cents: number): string {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(cents / 100);
+  return yuan.format(cents / 100);
 }
 
 export function currentMonth(date: Date = new Date()): string {

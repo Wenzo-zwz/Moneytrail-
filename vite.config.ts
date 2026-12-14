@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
@@ -9,7 +10,21 @@ if (!/^\/(?:[A-Za-z0-9._-]+\/)*$/.test(base)) {
   throw new Error("MONEYTRAIL_BASE_PATH must be a path starting and ending with /.");
 }
 
-export default defineConfig(({ mode }) => {
+// Keep the revision in the installed bundle so it still identifies an offline copy.
+function buildRevision() {
+  const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+  const deployed = process.env.GITHUB_SHA;
+  if (deployed && sha.test(deployed)) return deployed.slice(0, 7).toLowerCase();
+  try {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (sha.test(head)) return head.slice(0, 7);
+  } catch { /* Source archives and local builds may not have Git. */ }
+  return "本地构建";
+}
+
+export default defineConfig(({ mode, command }) => {
   const environment = { ...loadEnv(mode, process.cwd(), ""), ...process.env };
   if (environment.MONEYTRAIL_REQUIRE_CLOUD === "1") {
     const error = getCloudConfigError(environment);
@@ -17,6 +32,20 @@ export default defineConfig(({ mode }) => {
   }
   return {
   base,
+  define: { __MONEYTRAIL_VERSION__: JSON.stringify(command === "build" ? buildRevision() : "开发版") },
+  // Keep unchanged framework and SDK assets reusable across app updates.
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: "supabase", test: /node_modules[\\/]@supabase[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     VitePWA({

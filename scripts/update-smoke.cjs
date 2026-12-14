@@ -60,6 +60,19 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "application/javascr
     await page.locator(".hero-amount").waitFor();
     await page.locator(".mobile-nav").getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.locator("section").filter({ has: page.getByRole("heading", { name: "应用更新", exact: true }) });
+    const installed = settings.locator(".app-version code");
+    const revision = await installed.innerText();
+    assert.match(revision, /^(?:[0-9a-f]{7}|本地构建)$/);
+    for (const width of [320, 393]) {
+      await page.setViewportSize({ width, height: 852 });
+      const entry = page.getByRole("button", { name: "设置截图记账", exact: true });
+      assert(await entry.evaluate(button => {
+        const row = button.closest("article");
+        return button.offsetWidth >= row.clientWidth - 1 && button.offsetHeight >= Math.max(44, row.clientHeight - 1);
+      }), "The whole setup row should be tappable.");
+      assert(await settings.evaluate(element => element.scrollWidth <= element.clientWidth + 1),
+        "The build identifier and update actions should fit on narrow screens.");
+    }
     const requestsBeforeCheck = workerRequests;
     await settings.getByRole("button", { name: "检查更新", exact: true }).click();
     await settings.getByText("当前已是最新版本。", { exact: true }).waitFor();
@@ -72,6 +85,7 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "application/javascr
     await settings.getByRole("alert").waitFor();
     assert.equal(await settings.getByText("当前已是最新版本。", { exact: true }).count(), 0);
     assert.match(await settings.getByRole("alert").innerText(), /离线|联网|网络|失败|未能/);
+    assert.equal(await installed.innerText(), revision, "Offline checks should retain the installed build identifier.");
     await context.setOffline(false);
     process.stdout.write("PASS an offline settings check reports the failure without claiming the app is current\n");
 
@@ -161,6 +175,7 @@ self.addEventListener("message", event => {
     releaseInstall();
     await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration()).waiting));
     await settings.getByRole("button", { name: "更新并重新打开", exact: true }).waitFor();
+    assert.equal(await installed.innerText(), revision, "A waiting update is not the installed build.");
     await page.getByRole("heading", { name: "发现新版本", exact: true }).waitFor();
     await page.getByRole("button", { name: "本次稍后", exact: true }).click();
     assert.equal(await page.getByRole("heading", { name: "发现新版本", exact: true }).count(), 0);
