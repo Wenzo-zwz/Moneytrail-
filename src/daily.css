@@ -1,23 +1,88 @@
-/* Calendar and monthly overview */
+/* Shared calendar for overview, ledger and review */
 .month-controls, .month-picker, .month-field > span { display: flex; align-items: center; }
 .page-label { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .month-controls { gap: 12px; }
-.month-picker { background: #19191c; border-radius: 13px; }
-.month-picker button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; color: #c8c5c3; background: transparent; }
-.month-picker button:hover:not(:disabled) { background: #ffffff09; color: #fff; }
-.month-field { position: relative; display: flex; align-items: center; justify-content: center; min-height: 44px; min-width: 108px; text-align: center; }
-.month-field > span { justify-content: center; gap: 5px; font-size: 14px; font-weight: 500; color: #e9e2d9; }
-.month-field > span svg { color: #ada79f; }
-.month-field input { display: block; width: 135px; height: 44px; padding: 0; border: 0; background: #19191c; font-size: 16px; }
-@supports selector(::-webkit-calendar-picker-indicator) {
-  .month-field input:not(:focus-visible) { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
-  .month-field input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; }
-  .month-field:has(input:focus-visible) > span { display: none; }
+.month-picker {
+  border-radius: 15px;
+  background: linear-gradient(110deg, #201f21, #19191c);
+  box-shadow: inset 0 0 0 1px #ffffff12;
 }
-@supports not selector(::-webkit-calendar-picker-indicator) {
-  .month-field > span { display: none; }
+.month-step {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  color: #d5c9b7;
+  background: transparent;
 }
+.month-step svg { stroke-width: 1.8; }
+.month-field {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 110px;
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 10px;
+  color: #efe8de;
+  font-variant-numeric: tabular-nums;
+}
+.month-field > span { gap: 8px; white-space: nowrap; font-size: 15px; font-weight: 520; line-height: 1.2; }
+.month-field > span svg { color: var(--champagne); stroke-width: 1.7; }
+/* iOS can render the native value above its baseline even when the picker
+   indicator is unsupported. Keep the same visible label on every platform. */
+.month-field input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  font-size: 16px;
+  opacity: 0;
+  cursor: pointer;
+}
+.month-field input::-webkit-calendar-picker-indicator {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+.month-field:focus-within { outline: 2px solid var(--champagne); outline-offset: 2px; }
+.month-step:active:not(:disabled), .month-field:active { background: #ffffff0c; }
+@media (hover: hover) {
+  .month-step:hover:not(:disabled), .month-field:hover { background: #ffffff0a; color: white; }
+}
+.month-dialog.modal { width: min(350px, 100%); }
+.month-dialog .modal-header { padding: 9px 14px; }
+.month-year { position: relative; display: flex; align-items: center; }
+.month-year select {
+  appearance: none;
+  min-height: 44px;
+  padding: 0 36px 0 12px;
+  border: 0;
+  color: #f1e7d9;
+  background: #29272a;
+  box-shadow: none;
+  font-size: 16px;
+  cursor: pointer;
+}
+.month-year svg { position: absolute; right: 10px; color: var(--champagne); pointer-events: none; }
+.month-dialog .modal-body { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 16px; }
 .reset-month.button { color: #ebcfaa; }
+
+/* Monthly overview */
 .hero-card {
   padding: 15px 26px 21px;
   border-color: #4c4339;
@@ -85,10 +150,10 @@
 .empty-state { text-align: center; padding: 30px 0 36px; color: var(--muted); }
 .empty-title { margin: 12px 0 16px; font-size: 14px; font-weight: 450; }
 
+.transaction-list-actions { gap: 0; }
+.transaction-list-actions > .button { gap: 6px; padding-inline: 6px; color: #d6cdbc; }
 .transaction-list-more summary { width: 44px; }
 @media (max-width: 940px) {
-  .transaction-list-actions > .button { width: 44px; padding: 0; }
-  .transaction-list-actions > .button span { display: none; }
   .page-label { gap: 1px; }
   .overview-queue { flex-direction: column; }
   .category-pending + .category-pending { padding-left: 0; margin: 0; border-left: 0; border-top: 1px solid var(--line); }
@@ -98,13 +163,9 @@
 @media (min-width: 741px) and (max-width: 940px) {
   .page-header[data-page="transactions"] .month-controls { grid-area: 2 / 1 / auto / -1; justify-content: space-between; }
 }
-@media (min-width: 375px) and (max-width: 740px) {
-  .transaction-list-actions > .button { width: auto; padding-inline: 8px; }
-  .transaction-list-actions > .button span { display: inline; }
-}
 @media (max-width: 740px) {
-  .month-controls { grid-area: 2 / 1 / auto / -1; gap: 0; flex-wrap: wrap; justify-content: space-between; }
-  .month-picker { background: transparent; margin-left: -12px; }
+  .month-controls { grid-area: 2 / 1 / auto / -1; gap: 4px; justify-content: space-between; }
+  .transaction-list-more > summary { justify-content: flex-end; padding-inline: 0 5px; }
   .hero-card { padding: 9px 18px 16px; }
   .hero-label { font-size: 13px; }
   .hero-amount { font-size: clamp(30px, 9.1vw, 40px); }
@@ -118,8 +179,6 @@
   .hero-bottom dd { font-size: clamp(16px, 4.6vw, 20px); }
   .overview-recent, .overview-queue, .ledger-panel { padding-inline: 16px; }
   .ledger-panel { padding-block: 13px; }
-  .transaction-list-actions { gap: 3px; margin-right: -8px; }
-  .transaction-list-actions .button { font-size: 12px; }
   .ledger-day-heading { padding: 7px 9px; flex-wrap: wrap; }
   .ledger-day-heading .ledger-totals { gap: 1px 8px; }
 }
@@ -129,9 +188,15 @@
   .hero-bottom[data-long=true] dt { flex-shrink: 0; }
   .hero-bottom[data-long=true] dd { font-size: 16px; text-align: right; }
 }
+@media (min-width: 375px) and (max-width: 389px) {
+  .transaction-list-actions > .button svg { display: none; }
+}
 @media (max-width: 374px) {
   .category-pending { gap: 8px; }
-  .month-field { min-width: 98px; }
+  .month-field { width: 102px; }
+  .month-field > span { font-size: 14px; gap: 6px; }
+  .transaction-list-actions > .button { width: 44px; padding: 0; }
+  .transaction-list-actions > .button span { display: none; }
   .reset-month.button { padding-inline: 5px; }
   .hero-amount { font-size: 27px; }
   .hero-card { padding-inline: 15px; }
@@ -140,7 +205,7 @@
   .filter-row .button { padding-inline: 6px; }
 }
 @media print {
-  .month-picker button, .transaction-list-actions, .reset-month, .hero-review { display: none; }
-  .hero-card, .month-picker { color: #222; background: #fff; }
+  .month-step, .transaction-list-actions, .reset-month, .hero-review { display: none; }
+  .hero-card, .month-picker { color: #222; background: #fff; box-shadow: none; }
   .hero-bottom dt, .hero-change, .month-field > span { color: #222; }
 }

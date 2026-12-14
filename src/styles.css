@@ -376,7 +376,12 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator { opacity: .65; 
   .sidebar { display: none; }
   .main-content { margin-left: 0; padding: calc(15px + env(safe-area-inset-top)) 16px calc(90px + env(safe-area-inset-bottom)); }
   .page-header { grid-template-columns: minmax(0, 1fr) auto; gap: 5px; margin-bottom: 12px; }
-  .page-title { font-size: 23px; }
+  .page-header:has(.month-controls) { row-gap: 14px; margin-bottom: 18px; }
+  .page-title { font-size: 23px; font-weight: 580; }
+  .header-actions > .button { border-radius: 14px; }
+  .header-actions > .button.primary { gap: 5px; padding-inline: 15px; font-size: 14px; }
+  .header-actions > .account-control { background: transparent; border-color: transparent; box-shadow: none; border-radius: 50%; }
+  .header-actions > .account-control svg { width: 20px; height: 20px; }
   .header-actions { grid-column: 2; }
   .page-header[data-page="capture"] .header-actions { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
   .mobile-nav { position: fixed; inset: auto 0 0; z-index: 50; display: flex; justify-content: space-around; gap: 6px; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid #31302f; background: rgb(15 15 18 / 96%); box-shadow: 0 -6px 30px rgb(0 0 0 / 20%); backdrop-filter: blur(20px); }
