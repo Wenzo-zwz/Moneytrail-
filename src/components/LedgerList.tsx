@@ -21,7 +21,7 @@ export function LedgerActions({ hasEntries, onCapture, onExport }: {
   onExport: () => void;
 }) {
   return <div className="transaction-list-actions">
-    <button className="button secondary small" type="button" onClick={onCapture} aria-label="导入与补录"><Upload size={16} aria-hidden="true" /><span>导入与补录</span></button>
+    <button className="button ghost small" type="button" onClick={onCapture} aria-label="导入与补录"><Upload size={16} aria-hidden="true" /><span>导入与补录</span></button>
     <details className="transaction-list-more" onKeyDown={e => { if (e.key === "Escape") e.currentTarget.open = false; }} onBlur={e => {
       if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
     }}>

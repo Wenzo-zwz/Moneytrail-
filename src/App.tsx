@@ -59,6 +59,7 @@ import {
   type TransactionKind,
   type Source,
 } from "./lib/ledger";
+import MonthPicker, { FIRST_MONTH, LAST_MONTH } from "./components/MonthPicker";
 import OverviewBill from "./components/OverviewBill";
 import LedgerList, { LedgerActions } from "./components/LedgerList";
 import { initialFilter, type LedgerFilter } from "./lib/dailyLedger";
@@ -175,15 +176,6 @@ function download(
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-function shiftMonth(month: string, delta: number) {
-  const [y, m] = month.split("-").map(Number);
-  const d = new Date(y, m - 1 + delta, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
-function displayMonth(month: string) {
-  const [year, m] = month.split("-");
-  return `${year} 年 ${Number(m)} 月`;
 }
 function messageOf(error: unknown) {
   return error instanceof Error ? error.message : "操作未完成，请重试。";
@@ -1142,7 +1134,7 @@ export default function App({
     openLedger({ category: "待分类", kind: "spending" });
   }
   function chooseMonth(next: string) {
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next) || next < "2000-01" || next > "2199-12") return;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next) || next < FIRST_MONTH || next > LAST_MONTH) return;
     if (filter.allMonths) setFilter({ ...filter, allMonths: false });
     setMonth(next);
   }
@@ -1215,15 +1207,7 @@ export default function App({
           </div>
           {(page === "overview" || page === "transactions" || page === "review") && (
             <div className="month-controls">
-              <div className="month-picker">
-                <button aria-label="上个月" disabled={month <= "2000-01"} onClick={() => chooseMonth(shiftMonth(month, -1))}><ChevronLeft size={17} /></button>
-                <label className="month-field">
-                  <span aria-hidden="true">{displayMonth(month)} <ChevronDown size={14} /></span>
-                  <input id="month" aria-label="查看月份" type="month" value={month} min="2000-01" max="2199-12"
-                    onChange={e => chooseMonth(e.target.value)} />
-                </label>
-                <button aria-label="下个月" disabled={month >= "2199-12"} onClick={() => chooseMonth(shiftMonth(month, 1))}><ChevronRight size={17} /></button>
-              </div>
+              <MonthPicker month={month} onChange={chooseMonth} />
               {page === "transactions" && !recoveryError && <LedgerActions hasEntries={monthTransactions.length > 0}
                 onCapture={() => navigate("capture")}
                 onExport={() => download(exportCsv(monthTransactions), `moneytrail-${month}.csv`, "text/csv;charset=utf-8")} />}

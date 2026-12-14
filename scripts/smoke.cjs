@@ -164,6 +164,90 @@ async function fixture(browser, mobile = false) {
   return { page, context, errors };
 }
 
+async function monthHeaderWorkflow(browser) {
+  const { page, context, errors } = await fixture(browser, true);
+  try {
+    const bar = page.locator(".month-picker");
+    const month = bar.locator("#month");
+    const prev = bar.getByRole("button", { name: "上个月" });
+    const next = bar.getByRole("button", { name: "下个月" });
+    await month.fill("2026-12");
+    for (const width of [320, 375, 390, 430]) {
+      await page.setViewportSize({ width, height: 900 });
+      let first;
+      for (const section of ["总览", "账目", "复盘"]) {
+        await go(page, section, true);
+        assert.equal(await bar.locator(".month-field > span").innerText(), "2026年12月");
+        const initial = await bar.boundingBox();
+        first ??= initial;
+        assert.deepEqual(initial, first, "monthly controls should stay in place across tabs");
+        await month.focus();
+        assert.deepEqual(await bar.boundingBox(), initial);
+        const aligned = await bar.evaluate(picker => {
+          const bounds = selector => picker.closest("header").querySelector(selector).getBoundingClientRect();
+          const row = picker.getBoundingClientRect();
+          const centered = box => Math.abs((box.top + box.bottom) - (row.top + row.bottom)) < 2;
+          const input = picker.querySelector("#month");
+          const hit = input.getBoundingClientRect();
+          const label = bounds(".month-field > span");
+          const actions = picker.closest("header").querySelector(".transaction-list-actions")?.getBoundingClientRect();
+          return getComputedStyle(input).opacity === "0" && label.width > 0 && centered(label)
+            && centered(hit) && hit.height >= 44 && hit.width >= label.width - 1
+            && document.elementFromPoint(hit.left + hit.width / 2, hit.top + hit.height / 2) === input
+            && [...picker.querySelectorAll(".month-step")].every(button => {
+              const box = button.getBoundingClientRect();
+              return box.width >= 44 && box.height >= 44 && centered(box);
+            })
+            && row.top - bounds(".header-actions").bottom >= 12
+            && (!actions || (centered(actions) && actions.left >= row.right && actions.right <= innerWidth));
+        });
+        assert(aligned, width + "px " + section + " calendar label, tap targets and header spacing");
+      }
+    }
+    await next.click();
+    assert.equal(await month.inputValue(), "2027-01");
+    await prev.click();
+    assert.equal(await month.inputValue(), "2026-12");
+    await month.fill("2000-01");
+    assert(await prev.isDisabled());
+    await month.fill("2199-12");
+    assert(await next.isDisabled());
+    await page.getByRole("button", { name: "回到本月" }).click();
+    assert.equal(await month.inputValue(), "2026-10");
+    assert.deepEqual(errors, []);
+    passed("monthly navigation stays aligned on three mobile pages, supports year rollover and date limits");
+
+    // Simulate desktop engines that treat a month input as plain text.
+    await page.addInitScript(() => {
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "type");
+      Object.defineProperty(HTMLInputElement.prototype, "type", { ...descriptor,
+        get() { const type = descriptor.get.call(this); return type === "month" ? "text" : type; },
+      });
+    });
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.reload({ waitUntil: "networkidle" });
+    const trigger = bar.locator("button.month-field");
+    const dialog = page.getByRole("dialog", { name: "选择月份" });
+    const year = dialog.getByLabel("年份");
+    await trigger.press("Enter");
+    await year.selectOption("2025");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await trigger.innerText(), "2026年10月");
+    await trigger.press("Space");
+    assert.equal(await year.inputValue(), "2026");
+    await year.selectOption("2024");
+    await dialog.getByRole("button", { name: "2 月", exact: true }).press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await trigger.innerText(), "2024年2月");
+    assert(await trigger.evaluate(el => el === document.activeElement));
+    assert.deepEqual(errors, []);
+    passed("month dialog supports keyboard selection and cancellation without a native month input");
+  } finally {
+    await context.close();
+  }
+}
+
 async function dailyWorkflow(browser) {
   const { page, context, errors } = await fixture(browser, true);
   try {
@@ -1536,6 +1620,7 @@ async function staleEditorRegression(browser) {
         : {}),
       args: ["--no-sandbox"],
     });
+    await monthHeaderWorkflow(browser);
     await dailyWorkflow(browser);
     await transferPurposeAndDonationWorkflow(browser);
     await visualReviewWorkflow(browser);
