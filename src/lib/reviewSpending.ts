@@ -1,10 +1,11 @@
 import { EXPENSE_CATEGORIES, normalizeExpenseCategory } from "./expenseCategories";
 import { isValidLocalDateTime, type Transaction } from "./ledger";
-import type { BudgetReviewRow } from "./reviewBudget";
+import { reviewPeriod, type BudgetReviewRow } from "./reviewBudget";
 
 export type SpendingSlice = { category: string; amountCents: number };
 export type ReviewTrendRange = { startMonth: string; endMonth: string };
 export type TrendPoint = { month: string; amountCents: number | null; isPartial: boolean };
+export type DailyTrendPoint = { date: string; amountCents: number; items: Transaction[] };
 export type AnnualBill = {
   netCents: number;
   incomeCents: number;
@@ -112,6 +113,31 @@ export function buildSpendingMix(
     .sort((left, right) => right.amountCents - left.amountCents);
 }
 
+function matchesSpending(transaction: Transaction, category: string | null) {
+  return (transaction.kind === "expense" || transaction.kind === "refund")
+    && (category === null || normalizeExpenseCategory(transaction).category === category);
+}
+
+export function buildDailySpendingTrend(
+  transactions: readonly Transaction[], month: string, today: string, category: string | null,
+): DailyTrendPoint[] {
+  if (!isTrendMonth(month) || month > today.slice(0, 7) || !isValidLocalDateTime(today + "T00:00")) return [];
+  const { currentThrough } = reviewPeriod(month, today);
+  const days = Array.from({ length: Number(currentThrough.slice(8)) }, (_, index): DailyTrendPoint => ({
+    date: `${month}-${String(index + 1).padStart(2, "0")}`, amountCents: 0, items: [],
+  }));
+  for (const transaction of transactions) {
+    const date = transaction.date.slice(0, 10);
+    if (!date.startsWith(month + "-") || date > currentThrough || !matchesSpending(transaction, category)) continue;
+    const day = days[Number(date.slice(8)) - 1];
+    if (!day) continue;
+    day.amountCents += transaction.kind === "expense" ? transaction.amountCents : -transaction.amountCents;
+    day.items.push(transaction);
+  }
+  for (const day of days) day.items.sort((a, b) => b.date.localeCompare(a.date));
+  return days;
+}
+
 export function buildSpendingTrend(
   transactions: readonly Transaction[],
   { startMonth, endMonth }: ReviewTrendRange,
@@ -129,8 +155,7 @@ export function buildSpendingTrend(
     const month = transaction.date.slice(0, 7);
     if (month < startMonth || month > lastMonth || transaction.date.slice(0, 10) > today) continue;
     let sum = totals.get(month) ?? 0;
-    if ((transaction.kind === "expense" || transaction.kind === "refund")
-      && (category === null || normalizeExpenseCategory(transaction).category === category)) {
+    if (matchesSpending(transaction, category)) {
       sum += transaction.kind === "expense" ? transaction.amountCents : -transaction.amountCents;
     }
     // A recorded month may have zero spending, including for a selected category.

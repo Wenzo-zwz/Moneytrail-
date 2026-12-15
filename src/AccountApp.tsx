@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExtern
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { ArrowDownToLine, Cloud, LogOut, RefreshCw, ShieldCheck, UserRound, X } from "lucide-react";
 import App from "./App";
+import { IncomePrivacyProvider, useIncomePrivacy } from "./components/IncomePrivacy";
 import AuthForm from "./components/AuthForm";
 import { getCloudClient, getCloudConfigError, readCloudConfig } from "./lib/cloudClient";
 import { createCloudStore, type CloudStore, type CloudStoreState } from "./lib/cloudStore";
@@ -166,13 +167,13 @@ function ConfiguredApplication({ onUseLocal }: { onUseLocal: () => void }) {
 function LocalApplication({ onConnect }: { onConnect?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const label = onConnect ? "连接账户" : "账户服务";
-  return <>
+  return <IncomePrivacyProvider scope="local">
     <App accountControls={<button className="button secondary small account-control" aria-label={label} onClick={onConnect ?? (() => dialog.current?.showModal())}><UserRound size={16} aria-hidden="true" /><span>{label}</span></button>} />
     <dialog className="account-dialog" ref={dialog} aria-labelledby="configuration-title">
       <div className="account-dialog-header"><h2 id="configuration-title">独立账户尚未接通</h2><button className="icon-button" aria-label="关闭" onClick={() => dialog.current?.close()}><X size={18} /></button></div>
       <div className="account-dialog-body"><p>{getCloudConfigError()}</p><p>当前仍是本机账本，账目不会上传。接入账号服务后，你可以登录自己的账户，并确认是否迁移已有账目。</p><p>换设备前，请在设置中导出完整备份。</p></div>
     </dialog>
-  </>;
+  </IncomePrivacyProvider>;
 }
 
 function AccountSession({ client, projectUrl, onUseLocal }: { client: SupabaseClient; projectUrl: string; onUseLocal: () => void }) {
@@ -224,7 +225,10 @@ function AccountSession({ client, projectUrl, onUseLocal }: { client: SupabaseCl
   if (error) return <main className="account-empty"><ShieldCheck /><h1>暂时无法读取账号</h1><p role="alert">{error}</p><button className="button secondary" onClick={() => location.reload()}>重新连接</button><button className="button secondary" onClick={onUseLocal}>仅在本机使用</button></main>;
   if (recovery) return <AuthForm key="recovery" client={client} initialMode="recovery" onRecoveryComplete={() => setRecovery(false)} />;
   if (!session) return <AuthForm key="login" client={client} legacyPresent={hasLegacyBook()} onUseLocal={onUseLocal} />;
-  return <CloudConnection key={session.user.id} client={client} projectUrl={projectUrl} session={session} view={view} onView={navigate} />;
+  const scope = `${projectUrl}|${session.user.id.toLowerCase()}`;
+  return <IncomePrivacyProvider key={scope} scope={scope}>
+    <CloudConnection client={client} projectUrl={projectUrl} session={session} view={view} onView={navigate} />
+  </IncomePrivacyProvider>;
 }
 
 function CloudConnection({ client, projectUrl, session, view, onView }: { client: SupabaseClient; projectUrl: string; session: Session; view: AccountView; onView: (view: AccountView) => void }) {
@@ -240,6 +244,7 @@ function CloudConnection({ client, projectUrl, session, view, onView }: { client
 }
 
 function CloudLedger({ client, projectUrl, session, store, view, onView }: { client: SupabaseClient; projectUrl: string; session: Session; store: CloudStore; view: AccountView; onView: (view: AccountView) => void }) {
+  const privacy = useIncomePrivacy();
   const state = useSyncExternalStore(store.subscribeState, store.getState);
   const adminAccess = useAdminAccess(client, session, view);
   const merchantRules = useMerchantRules(client, session, state, view);
@@ -249,9 +254,7 @@ function CloudLedger({ client, projectUrl, session, store, view, onView }: { cli
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [legacy, setLegacy] = useState(() => ({ present: hasLegacyBook(), ...loadData() }));
-  const [legacyBackup, setLegacyBackup] = useState<string | null>(null);
-  const [migrated, setMigrated] = useState(false);
+  const [legacyPresent, setLegacyPresent] = useState(hasLegacyBook);
   const [bookEpoch, setBookEpoch] = useState(0);
   const accountName = session.user.email || "当前账户";
   const reviewScope = `${projectUrl.replace(/\/$/, "").toLowerCase()}|${session.user.id}`;
@@ -259,6 +262,7 @@ function CloudLedger({ client, projectUrl, session, store, view, onView }: { cli
   useEffect(() => { if (view !== "ledger") { dialog.current?.close(); setNotice(""); } }, [view]);
 
   function backupAccount() {
+    if (privacy.requireUnlock()) return false;
     try {
       const raw = state.recoveryError ? store.readStoredRaw() : exportBackup(store.loadData().data);
       if (raw === null) throw new Error("当前没有可导出的本机副本。");
@@ -269,54 +273,16 @@ function CloudLedger({ client, projectUrl, session, store, view, onView }: { cli
 
   async function resolve(choice: "cloud" | "local") {
     if (busy) return;
+    if (privacy.requireUnlock()) return;
     if ((state.dirty || state.recoveryError) && !backupAccount()) return;
     const prompt = choice === "cloud"
       ? "采用云端版本将替换此设备的账本。尚未同步的本机内容请保留在刚下载的备份中。确定继续吗？"
       : `将本机完整账本提交至 ${accountName}，替换当前云端账本，并同步到其他设备。确定保留本机版本吗？`;
     if (!window.confirm(prompt)) return;
+    if (privacy.requireUnlock()) return;
     setBusy(true); setNotice("");
     try { await store.resolveConflict(choice); }
     finally { setBusy(false); }
-  }
-
-  function backupLegacy() {
-    try {
-      const raw = readStoredRaw();
-      if (raw === null) throw new Error();
-      download(raw, "moneytrail-legacy-device-backup.json"); setLegacyBackup(raw);
-      setNotice("旧本机账本备份已下载，请妥善保存后再迁移。");
-    } catch { setNotice("旧本机账本备份未能导出。原数据没有修改。"); }
-  }
-
-  function migrateLegacy() {
-    if (busy || !state.ready || state.recoveryError || state.phase === "conflict") return;
-    try {
-      const raw = readStoredRaw();
-      if (!legacyBackup || raw !== legacyBackup) throw new Error("请先下载当前旧本机账本的备份，再确认迁移。");
-      const old = loadData();
-      if (old.error) throw new Error(old.error);
-      const current = store.loadData();
-      if (current.error) throw new Error(current.error);
-      const plan = planLegacyMigration(old.data, current.data);
-      if (!window.confirm(`将旧本机账本合并到 ${accountName}：新增 ${plan.added} 笔，跳过 ${plan.duplicates} 笔相同记录${plan.renamed ? `，为 ${plan.renamed} 笔编号冲突记录生成独立编号` : ""}。确认后这些账目会同步至该账户。现有账目和旧本机副本会保留，确定继续吗？`)) return;
-      if (readStoredRaw() !== raw) throw new Error("另一页面更新了旧账本，请重新备份后迁移。");
-      const result = store.saveData(plan.data, current.data);
-      if (!result.ok) throw new Error(result.error);
-      setMigrated(true); setBookEpoch((value) => value + 1); setNotice("账目已合并到当前账户的本机副本，请等待“已同步”，再在另一设备确认。旧本机副本仍然保留。");
-    } catch (error) { setNotice(error instanceof Error ? error.message : "迁移未完成，原数据已保留。"); }
-  }
-
-  function removeLegacy() {
-    try {
-      if (!migrated || state.phase !== "saved" || !legacyBackup || readStoredRaw() !== legacyBackup) throw new Error("请先完成迁移与云端同步，并保留当前旧账本的备份。");
-      const old = loadData(); const current = store.loadData();
-      if (old.error || current.error || planLegacyMigration(old.data, current.data).added) throw new Error("旧账本与账户内容还未完全对应，请重新核对，原副本已保留。");
-      if (!window.confirm("请确认另一设备已能读到迁移的账目，并已保留 JSON 备份。现在移除此浏览器的旧本机账本副本吗？")) return;
-      if (readStoredRaw() !== legacyBackup) throw new Error("旧账本已改变，请重新核对。");
-      const result = clearStoredData(); if (!result.ok) throw new Error(result.error);
-      clearLocalBackupMetadata();
-      setLegacy({ present: false, ...loadData() }); setNotice("旧本机副本已移除，账户账本与下载的备份保留。");
-    } catch (error) { setNotice(error instanceof Error ? error.message : "旧副本未能移除。"); }
   }
 
   async function signOut() {
@@ -326,6 +292,7 @@ function CloudLedger({ client, projectUrl, session, store, view, onView }: { cli
     setBusy(true); setNotice("");
     const result = store.clearCache();
     if (!result.ok) { setNotice(result.error ?? "本机账户副本未能移除，请检查存储权限后重试退出。"); setBusy(false); return; }
+    privacy.lock();
     setLeaving(true);
     try {
       const { error } = await client.auth.signOut({ scope: "local" });
@@ -368,7 +335,10 @@ function CloudLedger({ client, projectUrl, session, store, view, onView }: { cli
         <div className="account-actions"><button className="button secondary" onClick={() => { dialog.current?.close(); onView("sms"); }}>短信自动记账</button></div>
         <div className="account-actions"><button className="button secondary" disabled={busy || state.phase === "syncing" || state.phase === "conflict"} onClick={() => void store.retry()}><RefreshCw size={16} />立即同步</button><button className="button secondary" disabled={!state.ready && !state.recoveryError} onClick={backupAccount}><ArrowDownToLine size={16} />导出账户备份</button></div>
         {(state.phase === "conflict" || state.recoveryError) && <section className="conflict-box" aria-labelledby="sync-conflict-title"><h3 id="sync-conflict-title">{state.recoveryError ? "本机副本需要恢复" : "两个设备的账目需要核对"}</h3><p>先保留本机备份，再选择完整账本版本。采用云端会替换此设备内容；保留本机会替换云端及其他设备内容。</p><div className="account-actions"><button className="button secondary" disabled={busy} onClick={() => void resolve("cloud")}>采用云端版本</button>{!state.recoveryError && <button className="button secondary" disabled={busy} onClick={() => void resolve("local")}>保留本机版本</button>}</div></section>}
-        {legacy.present && <section className="migration-card"><h3>迁移原来的本机账本</h3>{legacy.error ? <p>旧本机账本暂时无法读取。原始数据保留，请下载备份后核对。</p> : <p>此浏览器保留着 {legacy.data.transactions.length} 笔旧记录。它们尚未因登录而自动上传。目标账户：{accountName}。</p>}<p>先下载完整备份，再确认合并。已有账户账目会保留；相近交易请自行核对。</p><div className="account-actions"><button className="button secondary" onClick={backupLegacy}>备份旧本机账本</button><button className="button primary" disabled={busy || !legacyBackup || Boolean(legacy.error) || !state.ready || Boolean(state.recoveryError) || state.phase === "conflict" || migrated} onClick={migrateLegacy}>{migrated ? "已合并，原副本保留" : "确认迁移至此账户"}</button>{migrated && <button className="button ghost" disabled={state.phase !== "saved" || busy} onClick={removeLegacy}>移除旧本机副本</button>}</div></section>}
+        {legacyPresent && <IncomePrivacyProvider scope="local">
+          <LegacyMigration accountName={accountName} state={state} store={store} busy={busy} setNotice={setNotice}
+            onMigrate={() => setBookEpoch(value => value + 1)} onRemove={() => setLegacyPresent(false)} />
+        </IncomePrivacyProvider>}
         {notice && <p role="status" className="auth-feedback">{notice}</p>}
         <hr className="account-divider" /><p>账目按账户保存到云端；此设备的离线副本和导出备份仍是明文。共用设备使用后请退出。</p>
         {adminAccess.status === "allowed" && <div className="account-actions"><button className="button secondary" onClick={() => { dialog.current?.close(); onView("admin"); }}><ShieldCheck size={16} />管理员后台</button></div>}
@@ -376,4 +346,75 @@ function CloudLedger({ client, projectUrl, session, store, view, onView }: { cli
       </div>
     </dialog>}
   </>;
+}
+
+// These actions read the device-only book. A cloud session cannot unlock it.
+function LegacyMigration({ accountName, state, store, busy, setNotice, onMigrate, onRemove }: {
+  accountName: string; state: CloudStoreState; store: CloudStore; busy: boolean;
+  setNotice: (notice: string) => void; onMigrate: () => void; onRemove: () => void;
+}) {
+  const privacy = useIncomePrivacy();
+  const [legacy] = useState(loadData);
+  const [legacyBackup, setLegacyBackup] = useState<string | null>(null);
+  const [migrated, setMigrated] = useState(false);
+
+  function backupLegacy() {
+    if (privacy.requireUnlock()) return;
+    try {
+      const raw = readStoredRaw();
+      if (raw === null) throw new Error();
+      download(raw, "moneytrail-legacy-device-backup.json"); setLegacyBackup(raw);
+      setNotice("旧本机账本备份已下载，请妥善保存后再迁移。");
+    } catch { setNotice("旧本机账本备份未能导出。原数据没有修改。"); }
+  }
+
+  function migrateLegacy() {
+    if (busy || !state.ready || state.recoveryError || state.phase === "conflict") return;
+    if (privacy.requireUnlock()) return;
+    try {
+      const raw = readStoredRaw();
+      if (!legacyBackup || raw !== legacyBackup) throw new Error("请先下载当前旧本机账本的备份，再确认迁移。");
+      const old = loadData();
+      if (old.error) throw new Error(old.error);
+      const current = store.loadData();
+      if (current.error) throw new Error(current.error);
+      const plan = planLegacyMigration(old.data, current.data);
+      if (!window.confirm(`将旧本机账本合并到 ${accountName}：新增 ${plan.added} 笔，跳过 ${plan.duplicates} 笔相同记录${plan.renamed ? `，为 ${plan.renamed} 笔编号冲突记录生成独立编号` : ""}。确认后这些账目会同步至该账户。现有账目和旧本机副本会保留，确定继续吗？`)) return;
+      if (privacy.requireUnlock()) return;
+      if (readStoredRaw() !== raw) throw new Error("另一页面更新了旧账本，请重新备份后迁移。");
+      const result = store.saveData(plan.data, current.data);
+      if (!result.ok) throw new Error(result.error);
+      setMigrated(true); onMigrate(); setNotice("账目已合并到当前账户的本机副本，请等待“已同步”，再在另一设备确认。旧本机副本仍然保留。");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "迁移未完成，原数据已保留。"); }
+  }
+
+  function removeLegacy() {
+    if (privacy.requireUnlock()) return;
+    try {
+      if (!migrated || state.phase !== "saved" || !legacyBackup || readStoredRaw() !== legacyBackup) throw new Error("请先完成迁移与云端同步，并保留当前旧账本的备份。");
+      const old = loadData(); const current = store.loadData();
+      if (old.error || current.error || planLegacyMigration(old.data, current.data).added) throw new Error("旧账本与账户内容还未完全对应，请重新核对，原副本已保留。");
+      if (!window.confirm("请确认另一设备已能读到迁移的账目，并已保留 JSON 备份。现在移除此浏览器的旧本机账本副本吗？")) return;
+      if (privacy.requireUnlock()) return;
+      if (readStoredRaw() !== legacyBackup) throw new Error("旧账本已改变，请重新核对。");
+      const result = clearStoredData(); if (!result.ok) throw new Error(result.error);
+      clearLocalBackupMetadata();
+      onRemove(); setNotice("旧本机副本已移除，账户账本与下载的备份保留。");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "旧副本未能移除。"); }
+  }
+
+  return <section className="migration-card">
+    <h3>迁移原来的本机账本</h3>
+    {legacy.error ? <p>旧本机账本暂时无法读取。原始数据保留，请下载备份后核对。</p> :
+      <p>此浏览器保留着 {legacy.data.transactions.length} 笔旧记录。它们尚未因登录而自动上传。目标账户为 {accountName}。</p>}
+    <p>先下载完整备份，再确认合并。已有账户账目会保留，相近交易请自行核对。</p>
+    {privacy.locked && <p>请用原本机账本的隐私密码解锁后再操作。</p>}
+    <div className="account-actions">
+      <button className="button secondary" onClick={backupLegacy}>备份旧本机账本</button>
+      <button className="button primary" disabled={busy || !legacyBackup || !!legacy.error || !state.ready || !!state.recoveryError || state.phase === "conflict" || migrated} onClick={migrateLegacy}>
+        {migrated ? "已合并，原副本保留" : "确认迁移至此账户"}
+      </button>
+      {migrated && <button className="button ghost" disabled={state.phase !== "saved" || busy} onClick={removeLegacy}>移除旧本机副本</button>}
+    </div>
+  </section>;
 }

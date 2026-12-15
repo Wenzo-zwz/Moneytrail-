@@ -51,10 +51,14 @@ function MonthDialog({ month, onChange }: Props) {
   const lastYear = Number(LAST_MONTH.slice(0, 4));
   return <>
     <button className="month-field" type="button" aria-haspopup="dialog"
-      aria-label={`查看月份，${year}年${number}月`} onClick={() => dialog.current?.showModal()}>
+      aria-label={`查看月份，${year}年${number}月`} onClick={() => {
+        // A previous dialog's close event may arrive after a fast reopen.
+        setSelectedYear(undefined);
+        dialog.current?.showModal();
+      }}>
       <MonthLabel month={month} />
     </button>
-    <dialog className="modal month-dialog" ref={dialog} aria-label="选择月份" onClose={() => setSelectedYear(undefined)}>
+    <dialog className="modal month-dialog" ref={dialog} aria-label="选择月份">
       <div className="modal-header">
         <div className="month-year">
           <select value={viewYear} aria-label="年份" onChange={event => setSelectedYear(Number(event.target.value))}>

@@ -5,12 +5,14 @@ import type { CloudStore } from "../lib/cloudStore";
 import { applyCategoryChanges, canRememberMerchant, isPlatformOnlyMerchant, merchantKey, planCategoryChanges, type CategoryChange } from "../lib/merchantClassification";
 import { applyPendingSms, fetchSmsCategoryRules, fetchSmsMerchantRules, previewPendingSms, setSmsCategoryRule, setSmsMerchantRule, type SmsCategoryRule, type SmsMerchantRule, type SmsPendingPreview } from "../lib/smsClient";
 import { categoryText, DetailField } from "./TransactionMetadata";
+import { IncomeEye, useIncomePrivacy } from "./IncomePrivacy";
 import type { AppData } from "../lib/storage";
 import { refreshSmsLedger } from "../lib/smsLedgerSync";
 
-type Props = { hasEdit: (id: string) => boolean; client: SupabaseClient; userId: string; store: CloudStore; busy: boolean; canWrite: boolean; iphoneAvailable: boolean; onServerWrite: () => void; onRulesChanged?: () => void; run: (action: (signal: AbortSignal) => Promise<string | void>) => Promise<void> };
+type Props = { hasEdit: (id: string) => boolean; isPrivatePreview: (id: string) => boolean; client: SupabaseClient; userId: string; store: CloudStore; busy: boolean; canWrite: boolean; iphoneAvailable: boolean; onServerWrite: () => void; onRulesChanged?: () => void; run: (action: (signal: AbortSignal) => Promise<string | void>) => Promise<void> };
 type EditableRule = SmsCategoryRule & Partial<Pick<SmsMerchantRule, "auto_record">>;
-export default function SmsClassificationTools({ hasEdit, client, userId, store, busy, canWrite, iphoneAvailable, onServerWrite, onRulesChanged, run }: Props) {
+export default function SmsClassificationTools({ hasEdit, isPrivatePreview, client, userId, store, busy, canWrite, iphoneAvailable, onServerWrite, onRulesChanged, run }: Props) {
+  const { enabled, locked, requireUnlock } = useIncomePrivacy();
   const [rules, setRules] = useState<EditableRule[]>([]);
   const [pending, setPending] = useState<SmsPendingPreview | null>(null);
   const [batch, setBatch] = useState<{ snapshot: AppData; changes: CategoryChange[] } | null>(null);
@@ -28,8 +30,10 @@ export default function SmsClassificationTools({ hasEdit, client, userId, store,
   const canRemember = canRememberMerchant(merchant);
   const pendingRules = store.getPendingMerchantRules();
   // A preview can be open while the adjacent inbox is being edited.
+  const sensitive = ({ id, draft }: Pick<SmsPendingPreview["items"][number], "id" | "draft">) =>
+    !draft || draft.kind === "income" || isPrivatePreview(id);
   const recordable = pending?.items.flatMap(item =>
-    item.eligible && item.draft && !hasEdit(item.id) ? [{ id: item.id, draft: item.draft }] : []) ?? [];
+    item.eligible && item.draft && !hasEdit(item.id) && !(locked && sensitive(item)) ? [{ id: item.id, draft: item.draft }] : []) ?? [];
   function guard() {
     const s = store.getState();
     if (!s.ready || s.dirty || s.phase !== "saved" || s.recoveryError) throw new Error("请先完成账本同步或处理冲突，再进行批量操作。");
@@ -107,17 +111,20 @@ export default function SmsClassificationTools({ hasEdit, client, userId, store,
     {pending && <div className="sms-classification-preview">
       <h3>待确认预览：可入账 {recordable.length} 笔，保留确认 {pending.pending_count - recordable.length} 笔</h3>
       <p>仅应用本次列出的可入账记录；不改变收到新短信后的记录方式，相同记录不会重复入账。</p>
-      <ul>{pending.items.map(item => <li key={item.id}>
+      <ul>{pending.items.map(item => locked && sensitive(item)
+        ? <li key={item.id} className="sms-private">短信内容已隐藏<IncomeEye /></li>
+        : <li key={item.id}>
         <strong>{item.draft?.merchant || "无法识别"}</strong>
         {hasEdit(item.id) ? <span>已修改，请单独确认</span> : <>
           <span>{item.draft ? `${formatMoney(item.draft.amountCents)} · ${categoryText(item.draft)}` : "需手动核对"} · {item.eligible ? "可入账" : "保留确认"}</span>
           <small>{item.reason}</small>
-          {item.draft && canRememberMerchant(item.draft.merchant) && <button className="button ghost small" disabled={busy} onClick={() => editRule(item.draft!, false)}>为这家设置分类</button>}
+          {item.draft && !(enabled && sensitive(item)) && canRememberMerchant(item.draft.merchant) && <button className="button ghost small" disabled={busy} onClick={() => editRule(item.draft!, false)}>为这家设置分类</button>}
         </>}
       </li>)}</ul>
       <div className="sms-tool-actions">
         <button className="button primary small" disabled={busy || !canWrite || !recordable.length} onClick={() => void run(async signal => {
           guard();
+          if (recordable.some(sensitive) && requireUnlock()) return;
           const response = await applyPendingSms(client, userId, recordable, signal);
           if (signal.aborted) return;
           setPending(null);

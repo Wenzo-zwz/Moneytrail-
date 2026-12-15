@@ -215,6 +215,14 @@ async function authWorkflow(browser) {
   } finally { await context.close(); }
 }
 
+async function setupPrivacy(page, pin) {
+  await page.locator(".hero-income").getByRole("button", { name: "设置收入隐私锁", exact: true }).click();
+  const setup = page.getByRole("dialog", { name: "设置收入隐私锁", exact: true });
+  await setup.waitFor();
+  await page.keyboard.type(pin + pin);
+  await setup.waitFor({ state: "hidden" });
+}
+
 async function ledgerWorkflow(browser) {
   const backend = mockBackend();
   const legacy = { ...empty(), transactions: [transaction("shared-id", "旧本机消费", 3800)], budgetCents: 100000 };
@@ -255,6 +263,8 @@ async function ledgerWorkflow(browser) {
     assert.equal(backend.ledgers.get(A).data.transactions.length, 3);
     passed("offline edits stay durable and pending until a successful online cloud acknowledgement");
 
+    const pin = "452593";
+    await setupPrivacy(page, pin);
     await context.setOffline(true);
     const remote = copy(backend.ledgers.get(A));
     remote.revision += 1;
@@ -270,15 +280,25 @@ async function ledgerWorkflow(browser) {
     dialog = page.getByRole("dialog", { name: "我的账户", exact: true });
     await dialog.locator(".sync-state.conflict").waitFor();
     await dialog.getByRole("heading", { name: "两个设备的账目需要核对", exact: true }).waitFor();
+    const unlock = page.getByRole("dialog", { name: "查看收入与结余", exact: true });
+    const downloads = [];
+    page.on("download", file => downloads.push(file));
+    await dialog.getByRole("button", { name: "采用云端版本", exact: true }).click();
+    await unlock.waitFor();
+    await page.keyboard.type(pin);
+    await unlock.waitFor({ state: "hidden" });
+    assert.equal(downloads.length, 0, "resolving a locked conflict must not auto-export until explicitly requested again");
+    assert((await cache(page)).dirty, "unlocking cannot resolve a conflict");
     const localBackupPromise = page.waitForEvent("download");
     page.once("dialog", (confirmation) => confirmation.accept());
     await dialog.getByRole("button", { name: "采用云端版本", exact: true }).click();
     const localBackup = JSON.parse(await readFile(await (await localBackupPromise).path(), "utf8"));
     assert(localBackup.transactions.some((item) => item.merchant === "本机待核对消费"));
+    assert.equal(downloads.length, 1);
     await cacheWait(page, A, (value) => value && !value.dirty && value.data.transactions.some((item) => item.merchant === "另一设备消费"));
     assert.equal((await cache(page)).data.transactions.some((item) => item.merchant === "本机待核对消费"), false);
     await dialog.getByRole("button", { name: "关闭账户窗口", exact: true }).click();
-    passed("stale cloud revision preserves local edits and requires an explicit backed-up conflict choice");
+    passed("stale cloud revision preserves local edits and requires an unlocked, explicit backed-up conflict choice");
 
     const otherPage = await context.newPage();
     otherPage.setDefaultTimeout(12000);
@@ -313,6 +333,100 @@ async function ledgerWorkflow(browser) {
     passed("signout clears the old account cache and account B receives only its own ledger");
     assert.deepEqual(errors, []);
   } finally { backend.releaseLogout(); await context.close(); }
+}
+
+async function incomePrivacyWorkflow(browser) {
+  const backend = mockBackend();
+  const salary = (owner, cents) => ({
+    ...transaction(`salary-${owner}`, `${owner} 发薪单位`, cents), kind: "income", category: "其他", subcategory: "工资",
+  });
+  backend.ledgers.get(A).data.transactions.push(salary("A", 812345));
+  backend.ledgers.get(B).data.transactions.push(salary("B", 964321));
+  const legacy = { ...empty(), transactions: [salary("本机", 670100)] };
+  const { page, context, errors } = await fixture(browser, backend, true, legacy, true);
+  const localPin = "694172", pinA = "386214", pinB = "728451";
+  const button = name => page.getByRole("button", { name, exact: true });
+  const eye = name => page.locator(".hero-income").getByRole("button", { name, exact: true });
+  const income = page.locator(".hero-income dd");
+  const unlock = page.getByRole("dialog", { name: "查看收入与结余", exact: true });
+  const downloaded = [];
+  page.on("download", file => downloaded.push(file));
+
+  async function verifyLocked() {
+    await eye("查看收入").waitFor();
+    assert.equal(await income.innerText(), "••••••");
+    assert.equal(await page.locator(".hero-balance dd").innerText(), "••••••");
+    assert.doesNotMatch(await page.locator(".overview-recent").innerText(), /发薪单位|工资/);
+  }
+  async function enable(pin) {
+    await setupPrivacy(page, pin);
+    await verifyLocked();
+  }
+  async function enterPin(pin) {
+    await unlock.waitFor();
+    await page.keyboard.type(pin);
+    await unlock.waitFor({ state: "hidden" });
+  }
+  async function signOut() {
+    await accountDialog(page);
+    await button("退出登录并清除本机副本").click();
+    await button("登录我的账本").waitFor();
+  }
+  async function checkBackup(label, pin, expected) {
+    const priorDownloads = downloaded.length;
+    await button(label).click();
+    await enterPin(pin);
+    assert.equal(downloaded.length, priorDownloads, "unlocking must not start a download");
+    const download = page.waitForEvent("download");
+    await button(label).click();
+    assert.deepEqual(JSON.parse(await readFile(await (await download).path(), "utf8")), expected);
+  }
+  try {
+    await enable(localPin);
+    await button("连接账户").click();
+    await login(page);
+    await eye("设置收入隐私锁").waitFor();
+    assert.equal(await income.innerText(), "¥8,123.45", "the local lock does not belong to A");
+    await enable(pinA);
+    await accountDialog(page);
+    await checkBackup("导出账户备份", pinA, backend.ledgers.get(A).data);
+    await checkBackup("备份旧本机账本", localPin, legacy);
+    assert.equal(await income.innerText(), "¥8,123.45");
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await button("确认迁移至此账户").click();
+    await unlock.waitFor();
+    await page.keyboard.type(pinA);
+    await unlock.getByText(/密码错误/).waitFor();
+    await enterPin(localPin);
+    await button("关闭账户窗口").click();
+    await verifyLocked();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("moneytrail:v1"))), legacy);
+    assert.equal(backend.accepted.length, 0, "unlocking the local book must not implicitly migrate data");
+    await signOut();
+
+    await login(page, "b@example.test");
+    await eye("设置收入隐私锁").waitFor();
+    assert.equal(await income.innerText(), "¥9,643.21", "B has an independent lock setting");
+    await enable(pinB);
+    await eye("查看收入").click();
+    await enterPin(pinB);
+    await signOut();
+
+    await login(page);
+    await verifyLocked();
+    await eye("查看收入").click();
+    await unlock.waitFor();
+    await page.keyboard.type(pinB);
+    await unlock.getByText(/密码错误/).waitFor();
+    assert.equal(await income.innerText(), "••••••", "B's PIN must not reveal A's income");
+    await enterPin(pinA);
+    assert.equal(await income.innerText(), "¥8,123.45");
+    assert.equal(downloaded.length, 2);
+    assert.equal(backend.accepted.length, 0, "privacy settings do not change the ledger or migrate local data");
+    for (const pin of [localPin, pinA, pinB]) assert(!JSON.stringify(backend.requests).includes(pin), "PINs must stay on device");
+    assert.deepEqual(errors, []);
+    passed("income lock settings and unlocks stay scoped to each account and the local book, including backup downloads");
+  } finally { await context.close(); }
 }
 
 async function mobileWorkflow(browser) {
@@ -424,6 +538,7 @@ async function localBackupWorkflow(browser, mobile) {
     if (process.env.MONEYTRAIL_ACCOUNT_SMOKE_SUITE !== "local") {
       await authWorkflow(browser);
       await ledgerWorkflow(browser);
+      await incomePrivacyWorkflow(browser);
       await mobileWorkflow(browser);
     }
     process.stdout.write(`\n${checks} account browser checks passed using intercepted fixture responses. Hosted authentication, email delivery, JWT verification and real iPhone checks remain separate.\n`);

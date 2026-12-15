@@ -1,3 +1,4 @@
+import { IncomeEye, useIncomePrivacy } from "./IncomePrivacy";
 import { ChevronRight } from "lucide-react";
 import { useId, useMemo } from "react";
 import { spendingPulse } from "../lib/dailyLedger";
@@ -40,8 +41,9 @@ export default function OverviewBill({ entries, stats, month, today, checkedMont
   const pulse = useMemo(() => spendingPulse(entries, month, today, checkedMonths), [entries, month, today, checkedMonths]);
   const change = pulse?.change;
   const net = formatMoney(stats.netCents);
-  const income = formatMoney(stats.incomeCents);
-  const balance = formatMoney(stats.incomeCents - stats.netCents);
+  const { locked, requestUnlock } = useIncomePrivacy();
+  const income = locked ? "••••••" : formatMoney(stats.incomeCents);
+  const balance = locked ? "••••••" : formatMoney(stats.incomeCents - stats.netCents);
   return <section className="hero-card full-width" aria-label="本月账单">
     <div className="hero-top">
       <span className="hero-label">本月净支出</span>
@@ -61,9 +63,13 @@ export default function OverviewBill({ entries, stats, month, today, checkedMont
     {stats.refundCents > 0 && <p className="hero-sub">
       <span>支出 {formatMoney(stats.expenseCents)}</span><span>退款 {formatMoney(stats.refundCents)}</span>
     </p>}
-    <div className="hero-bottom" data-long={Math.max(income.length, balance.length) > 12}>
+    <div className="hero-bottom" data-locked={locked} data-long={Math.max(income.length, balance.length) > 12}>
       <dl className="hero-income">
-        <dt><button type="button" aria-label="查看本月收入明细" onClick={onIncome}>本月收入 <ChevronRight size={14} /></button></dt>
+        <dt>
+          <button className="income-link" type="button" aria-label={locked ? "解锁本月收入" : "查看本月收入明细"}
+            onClick={locked ? requestUnlock : onIncome}>本月收入 {!locked && <ChevronRight size={14} />}</button>
+          <IncomeEye allowSetup />
+        </dt>
         <dd>{income}</dd>
       </dl>
       <dl className="hero-balance"><dt>本月结余</dt><dd>{balance}</dd></dl>

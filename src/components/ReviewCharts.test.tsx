@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { formatMoney } from "../lib/ledger";
+import { formatMoney, type Transaction } from "../lib/ledger";
+import { buildDailySpendingTrend } from "../lib/reviewSpending";
 import { SpendingDonut, SpendingTrend } from "./ReviewCharts";
 
 describe("spending composition", () => {
@@ -79,6 +80,50 @@ describe("spending trend", () => {
     onOpenMonth: () => {},
     throughDate: "2026-03-12",
   };
+  const purchase: Transaction = {
+    id: "food", merchant: "午餐", category: "食品酒水", source: "manual",
+    kind: "expense", amountCents: 1800, date: "2026-03-01T08:45", note: "",
+  };
+  function dailyChart(items: Transaction[], today = base.throughDate) {
+    const points = buildDailySpendingTrend(items, "2026-03", today, base.selectedCategory);
+    return renderToStaticMarkup(<SpendingTrend {...base} reviewMonth="2026-03" points={[]}
+      daily={{ points, renderTransaction: item => item.merchant }} />);
+  }
+  it("opens the daily slider at the most recent expense or refund and keeps receipts collapsed", () => {
+    const html = dailyChart([
+      purchase,
+      { ...purchase, id: "refund", kind: "refund", date: "2026-03-10T11:45" },
+      { ...purchase, id: "income", kind: "income", date: "2026-03-11T06:00" },
+    ]);
+    expect(html).toContain('aria-pressed="true">按日');
+    expect(html).toContain('aria-pressed="false">按月');
+    expect(html).toContain('role="slider" aria-label="每日净支出"');
+    expect(html).toContain('aria-valuemax="12" aria-valuenow="10"');
+    expect(html).toContain("3月10日 周二");
+    expect(html).toContain('class="review-day-readout" type="button" aria-expanded="false"');
+    expect(html).toContain("1 笔");
+    expect(html).toContain(formatMoney(-1800));
+    expect(html).not.toContain("午餐");
+    expect(html).not.toContain("按月净支出趋势图");
+    expect(html).toContain('aria-label="趋势分类"');
+  });
+
+  it("keeps the first day visible even when a refund cancels an expense exactly", () => {
+    const html = dailyChart([purchase, { ...purchase, id: "refund", kind: "refund" }], "2026-03-01");
+    expect(html).toContain('aria-valuemax="1" aria-valuenow="1"');
+    expect(html).toContain("2 笔");
+    expect(html).toContain(formatMoney(0));
+    expect(html).not.toMatch(/NaN|Infinity/);
+  });
+
+  it("keeps category and monthly controls available when the selected category has no spending", () => {
+    const html = dailyChart([{ ...purchase, category: "交通出行" }]);
+    expect(html).toContain("本月暂无符合条件的支出或退款");
+    expect(html).not.toContain('role="slider"');
+    expect(html).toContain('aria-label="趋势分类"');
+    expect(html).toContain('aria-pressed="false">按月');
+  });
+
   it("keeps the custom dates collapsed and the category selector available", () => {
     const html = renderToStaticMarkup(<SpendingTrend {...base} points={[]} />);
     const panelId = html.match(/aria-expanded="false" aria-controls="([^"]+)">筛选/)?.[1];

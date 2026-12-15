@@ -113,6 +113,57 @@ async function localWorkflow(browser,app,width){const {context:ctx,page,errors}=
   await privacy(page);assert.deepEqual(errors,[]);await page.screenshot({path:path.join(OUT,`capture-${width}.png`),fullPage:true});
   pass(`${width}px local handoff, private URL cleanup, automatic preview, draft preservation, required date and explicit duplicate rejection`);
 }finally{await ctx.close();}}
+async function incomePrivacyWorkflow(browser, app) {
+  const { context: ctx, page, errors } = await context(browser, app, 320);
+  const pin = '572309';
+  const button = name => page.getByRole('button', { name, exact: true });
+  const panel = page.locator('#screenshot-panel');
+  const card = panel.locator('.screenshot-candidate');
+  async function enterPin(name, value) {
+    const dialog = page.getByRole('dialog', { name, exact: true });
+    await dialog.waitFor();
+    await page.keyboard.type(value);
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  try {
+    await page.goto(app.base);
+    await button('设置').click();
+    await button('开启隐私锁').click();
+    await enterPin('设置收入隐私锁', pin + pin);
+    await page.evaluate(value => { location.hash = 'screenshot=' + encodeURIComponent(value); }, WECHAT);
+    await card.getByRole('button', { name: '确认保存', exact: true }).click();
+    await card.getByText('已入账', { exact: true }).waitFor();
+    assert.match(await card.innerText(), /示例咖啡店/);
+    assert.equal(await panel.locator('textarea').count(), 0, 'locked payment review does not mount raw OCR');
+
+    await page.evaluate(value => { location.hash = 'screenshot=' + encodeURIComponent(value); }, TEXT);
+    await button('使用新截图').click();
+    await button('解锁查看识别文字').click();
+    await enterPin('查看收入与结余', pin);
+    await panel.locator('textarea').waitFor();
+    assert.equal(await panel.locator('textarea').inputValue(), TEXT);
+    await button('核对并记账').click();
+    const editor = page.getByRole('dialog', { name: '记下一笔', exact: true });
+    await editor.getByLabel('类型', { exact: true }).selectOption('income');
+    await editor.getByLabel('商户 / 对方', { exact: true }).fill('示例发薪单位');
+    await editor.getByLabel('发生时间', { exact: true }).fill(DATE);
+    await editor.getByRole('button', { name: '确认保存', exact: true }).click();
+    await card.getByText('示例发薪单位', { exact: true }).waitFor();
+    assert.match(await card.innerText(), /38\.40/);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await card.getByText('收入已隐藏', { exact: true }).waitFor();
+    assert.equal(await panel.locator('textarea').count(), 0);
+    assert.doesNotMatch(await panel.innerHTML(), /滴滴出行|示例发薪单位|38\.40|private-ocr-fixture-marker/);
+    await card.getByRole('button', { name: '查看收入', exact: true }).click();
+    await enterPin('查看收入与结余', pin);
+    await card.getByText('示例发薪单位', { exact: true }).waitFor();
+    assert.deepEqual((await localBook(page)).transactions.map(t => t.kind), ['expense', 'income']);
+    await privacy(page);
+    assert.deepEqual(errors, []);
+    pass('locked screenshot review saves expenses, protects raw OCR and conceals saved income after changing transaction type');
+  } finally { await ctx.close(); }
+}
 async function cloudWorkflow(browser,app){const service=backend(app),{context:ctx,page,errors}=await context(browser,app,393,service);try{
   await open(page,app.base);await page.getByRole('button',{name:'登录我的账本',exact:true}).waitFor();assert.equal(new URL(page.url()).hash,'','private OCR removed before login');
   await page.getByLabel('邮箱',{exact:true}).fill('a@example.test');await page.getByLabel('密码',{exact:true}).fill('Fixture-password-123!');await page.getByRole('button',{name:'登录我的账本',exact:true}).click();
@@ -264,6 +315,6 @@ async function quickStartWorkflow(browser,app){const {context:ctx,page,errors}=a
   assert.equal((await localBook(page)).transactions.length,0);assert.deepEqual(errors,[]);pass('320px quick start keeps screenshot setup and the home-screen guide, with manual entry and budget available at their main locations');
 }finally{await ctx.close();}}
 (async()=>{await mkdir(OUT,{recursive:true});const browser=await chromium.launch({headless:true,...(process.env.MONEYTRAIL_CHROMIUM_PATH?{executablePath:process.env.MONEYTRAIL_CHROMIUM_PATH}:{}),args:['--no-sandbox']});try{
-  const local=await start(false,5193);try{for(const width of [320,393,1440])await localWorkflow(browser,local,width);await quickStartWorkflow(browser,local);await platformWorkflow(browser,local,'wechat');await platformWorkflow(browser,local,'manual');await platformWorkflow(browser,local,'manual','wechat');await billWorkflow(browser,local);await billWorkflow(browser,local,true);await billWorkflow(browser,local,true,true);await editWorkflow(browser,local);await incompleteMerchantWorkflow(browser,local);await amountHintWorkflow(browser,local);await balanceWorkflow(browser,local);}finally{local.server.kill();}
+  const local=await start(false,5193);try{for(const width of [320,393,1440])await localWorkflow(browser,local,width);await quickStartWorkflow(browser,local);await incomePrivacyWorkflow(browser,local);await platformWorkflow(browser,local,'wechat');await platformWorkflow(browser,local,'manual');await platformWorkflow(browser,local,'manual','wechat');await billWorkflow(browser,local);await billWorkflow(browser,local,true);await billWorkflow(browser,local,true,true);await editWorkflow(browser,local);await incompleteMerchantWorkflow(browser,local);await amountHintWorkflow(browser,local);await balanceWorkflow(browser,local);}finally{local.server.kill();}
   const cloud=await start(true,5194);try{await cloudWorkflow(browser,cloud);}finally{cloud.server.kill();}
 }finally{await browser.close();}process.stdout.write(`\n${checks} screenshot browser workflows passed. Browser fixtures do not run iPhone capture or OCR; final save on the user's device still needs verification.\n`);})().catch(error=>{process.stderr.write(`${error.stack||error}\n`);process.exitCode=1;});

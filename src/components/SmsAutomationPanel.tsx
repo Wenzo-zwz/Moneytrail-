@@ -2,6 +2,7 @@ import SmsClassificationTools from "./SmsClassificationTools";
 import SmsShortcutSetup from "./SmsShortcutSetup";
 import SmsActivitySummary from "./SmsActivitySummary";
 import SmsBatchReview from "./SmsBatchReview";
+import { IncomeEye, useIncomePrivacy } from "./IncomePrivacy";
 import { getReleasedBankSmsV4 } from "../lib/bankRulesV4";
 import { categoryText, DetailField, IncomeCategoryField, RefundOriginalField, TransactionDateInput } from "./TransactionMetadata";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -88,6 +89,13 @@ function initialFields(item: SmsInboxItem) {
 }
 type ReviewFields = ReturnType<typeof initialFields>;
 
+// Until a pending message has a verified type, even a hand-edited draft
+// could still contain a salary. Check both versions when the lock returns.
+function privateReceipt(item: SmsInboxItem, edit?: ReviewFields) {
+  return item.draft?.kind === "income" || edit?.kind === "income"
+    || (item.status === "pending" && !item.draft);
+}
+
 type InboxCardProps = {
   item: SmsInboxItem;
   pendingOnly: boolean;
@@ -102,6 +110,8 @@ type InboxCardProps = {
 };
 
 function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canConfirm, onConfirm, onDismiss }: InboxCardProps) {
+  const { locked, requestUnlock, requireUnlock } = useIncomePrivacy();
+  const sensitive = privateReceipt(item, edit);
   const cardRef = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState(false);
   useEffect(() => {
@@ -116,6 +126,7 @@ function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canC
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [error, setError] = useState("");
   function change(patch: Partial<ReviewFields>) {
+    if ((sensitive || patch.kind === "income") && requireUnlock()) return;
     const next = { ...fields, ...patch };
     const changed = (Object.keys(initial) as (keyof ReviewFields)[]).some(key => next[key] !== initial[key]);
     onEdit(changed ? next : undefined);
@@ -148,6 +159,7 @@ function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canC
     else rememberHint = "这条短信暂不能保存商户规则，仍可核对入账。";
   }
   const pending = item.status === "pending";
+  const status = <span className={`sms-status ${item.status}`}>{pending ? "待确认" : item.status === "recorded" ? "已入账" : "已忽略"}</span>;
   // The optional batch preview can classify older unclassified receipts. Never
   // import changed receipt details or replace a user's choice as it arrives.
   const suggestion = pending && item.raw_text && canConfirm && preview?.kind === "expense"
@@ -176,7 +188,7 @@ function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canC
   const inflow = summaryKind === "income" || summaryKind === "refund";
   const amountPrefix = summaryKind === "expense" ? "−" : inflow ? "+" : "";
   const amountClass = inflow ? "text-success" : summaryKind === "transfer" ? "text-muted" : undefined;
-  const editingRefund = editing && kind === "refund";
+  const editingRefund = editing && kind === "refund" && !(locked && sensitive);
   useEffect(() => {
     if (!editingRefund) return;
     function updateTransactions() { setTransactions(store.loadData().data.transactions); }
@@ -190,6 +202,7 @@ function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canC
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !canConfirm) return;
+    if (sensitive && requireUnlock()) return;
     if (!kind) { setError("请选择交易类型。"); return; }
     const cents = parseAmount(amount);
     if (!cents || !isValidLocalDateTime(date) || !merchant.trim() || merchant.length > 200) { setError("请填写有效的金额、时间和商户。"); return; }
@@ -210,9 +223,12 @@ function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canC
     }
     await onConfirm(item.id, next, canRemember && rememberSelected);
   }
+  if (locked && sensitive) return <article className={`sms-message ${item.status} sms-private`}>
+    {!pendingOnly && status}<h3>短信内容已隐藏</h3><IncomeEye />
+  </article>;
   return <article ref={cardRef} className={`sms-message ${item.status}`}>
     {(!pendingOnly || !item.raw_text) && <div className="sms-message-heading">
-      <span className={`sms-status ${item.status}`}>{pending ? "待确认" : item.status === "recorded" ? "已入账" : "已忽略"}</span>
+      {status}
       <time dateTime={item.received_at}>接收于 {receivedTime(item.received_at)}</time>
     </div>}
     <div className="sms-message-summary">
@@ -232,11 +248,13 @@ function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canC
       </div>}
       {warnings.length > 0 && <ul className="sms-warnings">{warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
       <div className="sms-message-tools">
-        {item.raw_text && <details className="sms-original">
+        {item.raw_text && (locked ? <button className="sms-original-locked" type="button" aria-haspopup="dialog" onClick={requestUnlock}>
+          查看短信原文<EyeOff size={14} aria-hidden="true" />
+        </button> : <details className="sms-original">
           <summary>查看短信原文<ChevronDown size={14} aria-hidden="true" /></summary>
           {pendingOnly && <time dateTime={item.received_at}>接收于 {receivedTime(item.received_at)}</time>}
           <p>{item.raw_text}</p>
-        </details>}
+        </details>)}
         <button className="sms-edit-toggle" type="button" aria-expanded={editing} aria-controls={editing ? `sms-form-${item.id}` : undefined}
           onClick={() => setEditing(value => !value)}>{editing ? "收起核对" : "核对并记录"}<ChevronDown size={16} aria-hidden="true" /></button>
       </div>
@@ -264,8 +282,17 @@ function InboxCard({ item, pendingOnly, preview, edit, onEdit, store, busy, canC
         {kind === "transfer" && <p className="sms-form-hint">转账仅保留流水。</p>}
         {!item.draft && <p className="sms-form-hint">未能自动识别这条短信，请对照原文选择交易类型、逐项填写后再确认。支出付款详情也可用截图记账补录；先核对已有记录，避免重复。</p>}
         {error && <p className="sms-form-error" role="alert">{error}</p>}
-        {edit && <button type="button" className="button ghost small sms-restore" disabled={busy} onClick={() => { onEdit(); setError(""); }}>还原此条修改</button>}
-        <div className="sms-review-actions"><button className="button primary" type="submit" disabled={busy || !canConfirm}><Check size={16} />确认并记入账本</button><button className="button ghost" type="button" disabled={busy} onClick={() => void onDismiss(item.id)}>忽略此条</button></div>
+        {edit && <button type="button" className="button ghost small sms-restore" disabled={busy} onClick={() => {
+          if (sensitive && requireUnlock()) return;
+          onEdit(); setError("");
+        }}>还原此条修改</button>}
+        <div className="sms-review-actions">
+          <button className="button primary" type="submit" disabled={busy || !canConfirm}><Check size={16} />确认并记入账本</button>
+          <button className="button ghost" type="button" disabled={busy} onClick={() => {
+            if (sensitive && requireUnlock()) return;
+            void onDismiss(item.id);
+          }}>忽略此条</button>
+        </div>
       </form>}
     </>}
   </article>;
@@ -311,6 +338,7 @@ function SmsRecordingOptions({ preferences, iphoneAvailable, disabled, onChange 
 }
 
 export default function SmsAutomationPanel({ client, userId, projectUrl, onBack, store, onRulesChanged, pendingOnly = false, initialSection }: SmsAutomationPanelProps) {
+  const { locked, requireUnlock } = useIncomePrivacy();
   const syncState = useSyncExternalStore(store.subscribeState, store.getState);
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
@@ -368,8 +396,12 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   const canConfirm = canConfirmSms(syncState);
   const canLoadBatch = pendingOnly && result?.owner === userId && result.inbox.total > 0 && canConfirm;
   const availableBatch = batchOffer?.owner === userId && batchOffer.revision === revision ? batchOffer : null;
-  const batchItems = availableBatch?.items.filter(item => !edits.has(editKey(item.id))) ?? [];
+  // A reprocessed preview may differ from the receipt already on screen.
+  const isPrivatePreview = (id: string) => edits.get(editKey(id))?.kind === "income"
+    || Boolean(inbox?.items.some(item => item.id === id && privateReceipt(item)));
+  const batchItems = availableBatch?.items.filter(item => !edits.has(editKey(item.id)) && !(locked && isPrivatePreview(item.id))) ?? [];
   const activeBatch = batchReview?.owner === userId && batchReview.revision === revision ? batchReview : null;
+  const reviewItems = activeBatch?.items.filter(item => !(locked && isPrivatePreview(item.id))) ?? [];
   const canRefreshLedger = syncState.ready && !syncState.dirty && syncState.phase !== "conflict" && !syncState.recoveryError;
   const publicConfig = readCloudConfig(import.meta.env);
   const endpoint = `${projectUrl.replace(/\/$/, "")}/rest/v1/rpc/moneytrail_receive_sms`;
@@ -531,8 +563,9 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
   }
 
   async function confirmBatchReview() {
-    const selected = activeBatch?.items.filter(item => activeBatch.selectedIds.has(item.id) && !edits.has(editKey(item.id)));
-    if (!selected?.length) return;
+    const selected = reviewItems.filter(item => activeBatch?.selectedIds.has(item.id) && !edits.has(editKey(item.id)));
+    if (!selected.length) return;
+    if (selected.some(item => isPrivatePreview(item.id)) && requireUnlock()) return;
     await run(async signal => {
       if (!canConfirmSms(store.getState())) throw new Error("请先完成账本同步，再批量入账。");
       try {
@@ -557,13 +590,13 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
     <div className="sms-section-heading">
       <div>
         {!pendingOnly && <h2 id="sms-inbox-title">短信收件箱</h2>}
-        <p>{pendingOnly ? `共 ${inbox.total} 条待确认短信` : `${inbox.total} 条接收记录`}</p>
+        <p>{pendingOnly ? `共 ${inbox.total} 条待确认短信` : `${inbox.total} 条接收记录`}{!locked && <IncomeEye />}</p>
       </div>
       {pendingOnly ? canConfirm && batchItems.length > 0 && (
         <button className="button primary small" type="button" disabled={busy} onClick={openBatchReview}>批量核对 {batchItems.length} 笔</button>
       ) : refreshControl}
     </div>
-    {pendingOnly && availableBatch && batchItems.length !== availableBatch.items.length &&
+    {pendingOnly && availableBatch?.items.some(item => edits.has(editKey(item.id))) &&
       <p className="sms-edit-excluded">已修改的短信需单独确认，不参与批量入账。</p>}
     {!pendingOnly && config && <div className="sms-receipt-meta">
       <span>最近接收 {receivedTime(config.last_received_at)}</span>
@@ -661,7 +694,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
             </details>
             <details className="sms-setup-card sms-disclosure" open={classificationOpen} onToggle={event => setClassificationOpen(event.currentTarget.open)}>
               <summary><span>分类与历史整理</span><ChevronDown size={16} aria-hidden="true" /></summary>
-              {classificationOpen && <SmsClassificationTools key={userId} hasEdit={id => edits.has(editKey(id))} client={client} userId={userId} store={store} busy={busy} canWrite={canConfirm} iphoneAvailable={Boolean(storedPreferences)} run={action => run(action, false)} onServerWrite={refresh} onRulesChanged={onRulesChanged} />}
+              {classificationOpen && <SmsClassificationTools key={userId} hasEdit={id => edits.has(editKey(id))} isPrivatePreview={isPrivatePreview} client={client} userId={userId} store={store} busy={busy} canWrite={canConfirm} iphoneAvailable={Boolean(storedPreferences)} run={action => run(action, false)} onServerWrite={refresh} onRulesChanged={onRulesChanged} />}
             </details>
           </>}
           </div>
@@ -670,7 +703,7 @@ export default function SmsAutomationPanel({ client, userId, projectUrl, onBack,
       </>}
       {!pendingOnly && <footer className="sms-footer"><ShieldCheck size={14} /><p>账本与收件箱按账户隔离。入账后移除原文，脱敏凭据长期保留在账本中；历史记录可能没有凭据。忽略不会新增账目或凭据。</p></footer>}
     </div>
-    {activeBatch && <SmsBatchReview items={activeBatch.items} selectedIds={activeBatch.selectedIds} busy={busy} canConfirm={canConfirm}
+    {activeBatch && <SmsBatchReview items={reviewItems} selectedIds={activeBatch.selectedIds} busy={busy} canConfirm={canConfirm}
       error={notice || (canConfirm ? undefined : "请先完成账本同步，再批量入账。")}
       onChange={selectedIds => setBatchReview(currentReview => currentReview && { ...currentReview, selectedIds })}
       onClose={closeBatchReview} onConfirm={() => void confirmBatchReview()} />}

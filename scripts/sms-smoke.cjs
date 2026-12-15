@@ -1015,6 +1015,106 @@ async function reprocessLayoutWorkflow(browser) {
   } finally { await context.close(); }
 }
 
+async function smsPrivacyWorkflow(browser) {
+  const backend = mockBackend({ incomePending: true, ordinaryPending: true });
+  const receipts = backend.inboxes.get(OWNER);
+  const salary = receipts.find(item => item.draft?.kind === "income");
+  const id = "36000000-0000-4000-8000-000000000009";
+  receipts.push({ ...salary, id, status: "recorded", transaction_id: `sms-${id}`, raw_text: null,
+    draft: { ...salary.draft, merchant: "已记工资样例" } });
+  const { page, context, errors } = await fixture(browser, backend, { width: 320, sms: false });
+  const pin = "324716";
+  const button = (name, scope = page) => scope.getByRole("button", { name, exact: true });
+  const card = merchant => page.locator(".sms-message").filter({ has: page.getByRole("heading", { name: merchant, exact: true }) });
+  const unlock = page.getByRole("dialog", { name: "查看收入与结余", exact: true });
+  const writes = () => backend.requests.filter(r => /moneytrail_sms_(confirm|apply_pending|dismiss)$/.test(r.path));
+  async function verifyHidden() {
+    const rendered = await page.locator(".sms-shell").evaluate(root =>
+      [root.innerHTML, ...Array.from(root.querySelectorAll("input,textarea"), field => field.value)].join("\n"));
+    assert.doesNotMatch(rendered, /合成工资|已记工资|18,?000\.00|薪资备注|8xxxx元|尚未验证|合成收入/);
+    assert.equal(await page.locator(".sms-original, .sms-private form").count(), 0);
+  }
+  async function enterPin() {
+    await unlock.waitFor();
+    await page.keyboard.type(pin);
+    await unlock.waitFor({ state: "hidden" });
+  }
+  try {
+    await login(page);
+    await button("设置收入隐私锁", page.locator(".hero-income")).click();
+    const setup = page.getByRole("dialog", { name: "设置收入隐私锁", exact: true });
+    await setup.waitFor();
+    await page.keyboard.type(pin + pin);
+    await setup.waitFor({ state: "hidden" });
+
+    await button("去确认").click();
+    await button("批量核对 4 笔").click();
+    const batch = page.getByRole("dialog", { name: "批量核对", exact: true });
+    await button("确认入账 4 笔", batch).waitFor();
+    await verifyHidden();
+    await button("取消", batch).click();
+    await page.locator(".sms-message.sms-private").first().waitFor();
+    assert.equal(await page.locator(".sms-message.sms-private").count(), 2);
+    const expense = card("财付通-群收款");
+    await button("核对并记录", expense).click();
+    const type = expense.getByRole("combobox", { name: /^交易类型/ });
+    await type.selectOption("income");
+    await unlock.waitFor();
+    await button("取消", unlock).click();
+    assert.equal(await type.inputValue(), "expense", "cancelled unlock must leave the original type unchanged");
+    await button("查看短信原文", expense).click();
+    await enterPin();
+    await expense.locator(".sms-original summary").click();
+    await expense.getByText(RAW, { exact: true }).waitFor();
+    await type.selectOption("income");
+    await expense.getByLabel("备注", { exact: true }).fill("薪资备注");
+    const income = card("合成工资样例");
+    await button("核对并记录", income).click();
+    await income.getByRole("combobox", { name: /^交易类型/ }).selectOption("expense");
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await verifyHidden();
+    assert.equal(await page.locator(".sms-message.sms-private").count(), 3);
+    await button("查看收入", page.locator(".sms-message.sms-private").first()).click();
+    await enterPin();
+    assert.equal(await expense.getByLabel("备注", { exact: true }).inputValue(), "薪资备注");
+    assert.equal(await type.inputValue(), "income");
+    assert.equal(await income.getByRole("combobox", { name: /^交易类型/ }).inputValue(), "expense");
+    await button("隐藏收入", page.locator(".sms-inbox")).click();
+    await verifyHidden();
+    assert.equal(writes().length, 0, "unlock, relock and draft changes must not write receipts");
+    const coffee = card("街角咖啡店");
+    await button("采用推荐", coffee).click();
+    await button("确认并记入账本", coffee).click();
+    await until(() => writes().length === 1, "ordinary expense confirmation while locked");
+    assert.equal(writes()[0].body.p_draft.kind, "expense");
+    await button("批量核对 3 笔").waitFor();
+    await verifyHidden();
+    await noOverflow(page, "320px private SMS review");
+    await page.screenshot({ path: path.join(ARTIFACTS, "pending-private-320.png"), fullPage: true, animations: "disabled" });
+    passed("locked pending receipts hide salaries, unknown SMS and raw balances, preserve both types of edit and allow expenses");
+
+    await button("返回总览").click();
+    await openSms(page);
+    await page.locator(".sms-message.recorded.sms-private").getByText("已入账", { exact: true }).waitFor();
+    await openSmsDisclosure(page, "分类与历史整理");
+    await button("预览待确认短信").click();
+    const preview = page.locator(".sms-classification-preview");
+    await preview.getByText("滴滴打车", { exact: true }).waitFor();
+    await verifyHidden();
+    await button("查看收入", preview).first().click();
+    await enterPin();
+    await preview.getByText("合成工资样例", { exact: true }).waitFor();
+    await card("已记工资样例").waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await verifyHidden();
+    assert.equal(writes().length, 1);
+    await noOverflow(page, "320px locked inbox and history preview");
+    await page.screenshot({ path: path.join(ARTIFACTS, "inbox-private-320.png"), fullPage: true, animations: "disabled" });
+    assert.deepEqual(errors, []); assert.deepEqual(backend.routeErrors, []);
+    passed("inbox history and open classification preview re-lock without applying or recording any income");
+  } finally { await context.close(); }
+}
+
 async function incomeWorkflow(browser, width) {
   const backend = mockBackend({ incomePending: true }); const { page, context, errors } = await fixture(browser, backend, { width, sms: false });
   try {
@@ -1263,11 +1363,14 @@ async function ledgerRefreshFailureWorkflow(browser, batch = false) {
     await ready(server, () => output);
     browser = await chromium.launch({ headless: true, ...(process.env.MONEYTRAIL_CHROMIUM_PATH ? { executablePath: process.env.MONEYTRAIL_CHROMIUM_PATH } : {}), args: ["--no-sandbox"] });
     const suite = process.env.MONEYTRAIL_SMS_SMOKE_SUITE;
-    if (suite === "batch-review") {
+    if (suite === "privacy") {
+      await smsPrivacyWorkflow(browser);
+    } else if (suite === "batch-review") {
       await pendingSuggestionWorkflow(browser);
       await overviewPendingBatchWorkflow(browser);
     } else {
       for (const width of [320, 393, 1440]) await incomeWorkflow(browser, width);
+      await smsPrivacyWorkflow(browser);
       await refundLinkWorkflow(browser);
       if (suite !== "income") {
         await overviewPendingSmsWorkflow(browser);

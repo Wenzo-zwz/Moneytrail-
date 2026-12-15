@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { EXPENSE_CATEGORIES } from "../lib/expenseCategories";
 import { formatMoney } from "../lib/ledger";
 import { MIN_TREND_MONTH, type SpendingSlice, type ReviewTrendRange, type TrendPoint } from "../lib/reviewSpending";
+import { DailySpendingTrend, type DailyTrendProps } from "./DailySpendingTrend";
 import "../review-charts.css";
 
 const COLORS = ["#e1a773", "#a9a0d7", "#80c0b5", "#e696a2", "#d8bf72", "#8bb6df", "#b7c687", "#dba1c3", "#c6a293", "#92b0a5", "#8e8a96"];
@@ -138,6 +139,7 @@ export function SpendingDonut({ slices, selectedCategory, onSelect, onViewDetail
 type TrendProps = {
   ref?: Ref<HTMLElement>;
   reviewMonth?: string;
+  daily?: DailyTrendProps;
   points: readonly TrendPoint[];
   range: ReviewTrendRange;
   maxMonth: string;
@@ -175,7 +177,35 @@ function TrendDateFilter({ range, maxMonth, onRangeChange }: Pick<TrendProps, "r
   </form>;
 }
 
-export function SpendingTrend({ ref, reviewMonth, points, range, maxMonth, selectedCategory, categoryOptions, onSelectCategory, onRangeChange, onResetRange, onOpenMonth, throughDate }: TrendProps) {
+export function SpendingTrend({ ref, daily, ...props }: TrendProps) {
+  const [monthly, setMonthly] = useState(false);
+  const { reviewMonth, selectedCategory, categoryOptions, onSelectCategory } = props;
+  const byDay = daily && !monthly;
+  return <section className="review-chart review-trend" aria-label="支出趋势" ref={ref} tabIndex={-1}>
+    <div className="review-chart-heading">
+      <div>
+        <h2 className="panel-title">支出趋势</h2>
+        {byDay && <p className="panel-subtitle">{reviewMonth && `${Number(reviewMonth.slice(5))}月`}每日净支出（元）</p>}
+      </div>
+      {daily && <div className="review-trend-mode" role="group" aria-label="趋势周期">
+        <button type="button" aria-pressed={!monthly} onClick={() => setMonthly(false)}>按日</button>
+        <button type="button" aria-pressed={monthly} onClick={() => setMonthly(true)}>按月</button>
+      </div>}
+    </div>
+    {byDay
+      ? <DailySpendingTrend key={reviewMonth} {...daily} color={categoryColor(selectedCategory)} />
+      : <MonthlySpendingTrend key={reviewMonth} {...props} />}
+    <label className="review-trend-category">
+      趋势分类
+      <select aria-label="趋势分类" value={selectedCategory ?? ""} onChange={event => onSelectCategory(event.target.value || null)}>
+        <option value="">全部</option>
+        {categoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
+      </select>
+    </label>
+  </section>;
+}
+
+function MonthlySpendingTrend({ reviewMonth, points, range, maxMonth, selectedCategory, onRangeChange, onResetRange, onOpenMonth, throughDate }: TrendProps) {
   const [pickedMonth, setPickedMonth] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersId = useId();
@@ -198,9 +228,9 @@ export function SpendingTrend({ ref, reviewMonth, points, range, maxMonth, selec
   const acrossYears = range.startMonth.slice(0, 4) !== range.endMonth.slice(0, 4);
   const hitWidth = Math.min(44, plotWidth / segments);
 
-  return <section className="review-chart review-trend" aria-label="支出趋势" ref={ref} tabIndex={-1}>
+  return <>
     <div className="review-chart-heading">
-      <div><h2 className="panel-title">支出趋势</h2><p className="panel-subtitle">按月净支出（元）{onResetRange && ` · ${range.startMonth} 至 ${range.endMonth}`}</p></div>
+      <p className="panel-subtitle">按月净支出（元）{onResetRange && ` · ${range.startMonth} 至 ${range.endMonth}`}</p>
       <div className="review-trend-controls">
         {onResetRange && <button className="button ghost small" type="button" onClick={() => {
           setPickedMonth("");
@@ -274,12 +304,5 @@ export function SpendingTrend({ ref, reviewMonth, points, range, maxMonth, selec
         {onOpenMonth && readout.month !== reviewMonth && <button type="button" className="button ghost small" onClick={() => onOpenMonth(readout.month)}>查看该月复盘<ChevronRight size={14} aria-hidden="true" /></button>}
       </div>
     </> : <p className="review-chart-empty">所选区间暂无账目</p>}
-    <label className="review-trend-category">
-      趋势分类
-      <select aria-label="趋势分类" value={selectedCategory ?? ""} onChange={event => onSelectCategory(event.target.value || null)}>
-        <option value="">全部</option>
-        {categoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
-      </select>
-    </label>
-  </section>;
+  </>;
 }
