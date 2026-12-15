@@ -1,3 +1,4 @@
+import { IncomeEye, useIncomePrivacy } from "./IncomePrivacy";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUpToLine, Ellipsis, Search, SearchX, SlidersHorizontal, Upload, X } from "lucide-react";
 import { CATEGORIES, formatMoney, type Transaction } from "../lib/ledger";
@@ -7,10 +8,11 @@ const dayFormat = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeri
 const dayLimit = 31;
 
 function Totals({ totals, daily = false }: { totals: DisplayTotals; daily?: boolean }) {
+  const { locked } = useIncomePrivacy();
   const { hasSpending, incomeCents, netCents, transfers } = totals;
   return <>
     {hasSpending && <span>净支出 {formatMoney(netCents)}</span>}
-    {incomeCents > 0 && <span>收入 {formatMoney(incomeCents)}</span>}
+    {incomeCents > 0 && <span>收入 {locked ? "••••••" : formatMoney(incomeCents)}</span>}
     {transfers > 0 && !hasSpending && !incomeCents && daily && <span>转账 {transfers} 笔</span>}
   </>;
 }
@@ -50,15 +52,18 @@ type Props = {
 export default function LedgerList({
   allEntries, monthEntries, month, today, filter, onFilter, expanded, onExpand, renderEntry,
 }: Props) {
+  const { locked } = useIncomePrivacy();
   const { category, kind, query, allMonths } = filter;
   const hasQuery = !!query.trim();
   const filtersActive = category !== "全部" || kind !== "全部";
   const search = useRef<HTMLInputElement>(null);
   const [limit, setLimit] = useState(dayLimit);
   const matches = useMemo(() => {
-    const entries = findEntries(allMonths ? allEntries : monthEntries, filter);
+    const source = allMonths ? allEntries : monthEntries;
+    // Exclude income before matching so neither text nor exact amounts can be probed through counts.
+    const entries = findEntries(locked && hasQuery ? source.filter(t => t.kind !== "income") : source, filter);
     return allMonths ? entries.sort((a, b) => b.date.localeCompare(a.date)) : entries;
-  }, [allEntries, monthEntries, filter, allMonths]);
+  }, [allEntries, monthEntries, filter, allMonths, locked, hasQuery]);
   const { days, totals } = useMemo(() => groupByDay(matches), [matches]);
   function update(partial: Partial<LedgerFilter>) {
     setLimit(dayLimit);
@@ -111,6 +116,8 @@ export default function LedgerList({
       <p className="ledger-totals" role="status">
         <strong>{hasQuery || filtersActive ? "找到 " : ""}{matches.length} 笔{hasQuery || filtersActive ? "" : "记录"}</strong>
         <Totals totals={totals} />
+        {locked && hasQuery && <span>搜索已排除收入</span>}
+        <IncomeEye />
       </p>
       {filtersActive && <button className="button ghost small" type="button" onClick={() => { update({ category: "全部", kind: "全部" }); onExpand(false); }}>
         清除筛选

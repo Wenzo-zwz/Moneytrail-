@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { useIncomePrivacy } from "./IncomePrivacy";
 import { formatMoney, type DraftTransaction, type SmsEvidence, type Transaction } from "../lib/ledger";
 import { EXPENSE_DETAILS } from "../lib/expenseCategories";
 import { INCOME_CATEGORIES, incomeCategoryLabel, type IncomeCategory } from "../lib/incomeCategories";
@@ -121,6 +122,9 @@ function DetailPicker({ category, value, onChange, disabled = false }: DetailFie
 }
 
 export function SmsEvidenceDisclosure({ evidence }: { evidence: SmsEvidence }) {
+  const { locked, requestUnlock } = useIncomePrivacy();
+  // The original SMS may describe an income even after a later correction to another kind.
+  if (locked) return <button type="button" className="button ghost small" onClick={requestUnlock}>解锁查看短信凭据</button>;
   return <details className="sms-evidence">
     <summary>查看脱敏短信凭据</summary>
     <p className="sms-evidence-text">{evidence.text}</p>

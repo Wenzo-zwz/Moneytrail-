@@ -55,6 +55,7 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.review-bill-label .income-eye { margin: -12px 0 -12px -4px; }
 .review-bill-amount {
   margin: 0;
   color: #f6eee1;

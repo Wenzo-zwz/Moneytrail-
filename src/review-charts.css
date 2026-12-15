@@ -115,6 +115,63 @@
 .review-trend-readout span { color: var(--muted); font-size: 12px; }
 .review-trend-readout strong { font-size: 17px; color: #e5ded7; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+.review-trend-mode {
+  display: flex;
+  flex-shrink: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #101014;
+}
+.review-trend-mode button {
+  min-width: 52px;
+  min-height: 38px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #bdb7b0;
+  font-size: 13px;
+}
+.review-trend-mode button[aria-pressed="true"] { color: #f5d9af; background: #35302c; }
+.review-day-plot {
+  margin: 12px auto 8px;
+  border-radius: 5px;
+  cursor: crosshair;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.review-day-readout {
+  display: flex;
+  width: 100%;
+  min-height: 60px;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: #c8c2bc;
+  font-size: 13px;
+  text-align: start;
+}
+.review-day-readout:disabled { cursor: default; opacity: 1; }
+.review-day-readout strong {
+  margin-inline-start: auto;
+  min-width: 0;
+  color: #f3e7d5;
+  font-size: 19px;
+  font-weight: 510;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.02em;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.review-day-readout svg { flex: none; }
+.review-day-readout[aria-expanded="true"] svg { transform: rotate(180deg); }
+.review-day-receipts > div { border-top: 1px solid var(--line); }
+.review-day-receipts[hidden] + .review-trend-category { margin-top: 4px; }
+
 @media (max-width: 600px) {
   .review-trend-dates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); }
   .review-trend-dates > button { grid-column: 1 / -1; justify-self: start; }
@@ -125,6 +182,9 @@
 }
 @container (width < 300px) {
   .review-trend-plot text { font-size: 19px; }
+  .review-trend-mode button { min-width: 44px; }
+  .review-day-readout { gap: 5px; font-size: 12px; }
+  .review-day-readout strong { font-size: 16px; }
 }
 @container (width >= 410px) {
   .review-trend-plot text { font-size: 13px; }

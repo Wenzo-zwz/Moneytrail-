@@ -92,7 +92,7 @@
 }
 .hero-top, .hero-metrics { display: flex; align-items: center; justify-content: space-between; }
 .hero-top { margin: -5px 0 0; color: #dbcab3; }
-.hero-review, .hero-income button { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; padding: 0; color: inherit; }
+.hero-review, .hero-income .income-link { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; padding: 0; color: inherit; }
 .hero-review { min-height: 44px; font-size: 13px; }
 .hero-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .hero-amount { font-size: clamp(36px, 4.1vw, 51px); line-height: 1.16; font-weight: 540; letter-spacing: -.035em; }
@@ -107,8 +107,11 @@
 .hero-bottom { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 18px; padding-top: 15px; border-top: 1px solid #e9c99a24; }
 .hero-bottom dl { margin: 0; min-width: 0; }
 .hero-income { position: relative; padding-right: 12px; }
-.hero-income button::after { content: ""; position: absolute; inset: 0; }
-.hero-income button:hover, .hero-review:hover { color: white; }
+.hero-income dt { display: flex; align-items: center; }
+.hero-income .income-eye { margin: -12px -6px -12px -3px; }
+.hero-bottom[data-locked="true"] dd { color: #ded2c1; letter-spacing: clamp(2px, 1.1vw, 6px); font-size: 14px; line-height: 29px; }
+.hero-income .income-link::after { content: ""; position: absolute; inset: 0; }
+.hero-income .income-link:hover, .hero-review:hover { color: white; }
 .hero-balance { padding-left: 26px; border-left: 1px solid #e9c99a24; }
 .hero-bottom dt { font-size: 13px; color: #cfc1b0; }
 .hero-bottom dd { margin: 1px 0 0; font-size: 21px; line-height: 1.4; overflow-wrap: anywhere; }
@@ -140,6 +143,12 @@
 .ledger-scope button[aria-pressed=true] { color: #f0d1a6; border-bottom-color: #f0d1a6; }
 .ledger-summary, .ledger-day-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .ledger-summary { padding-block: 6px 14px; }
+.ledger-summary .ledger-totals { align-items: center; }
+.ledger-summary .income-eye { margin: -12px -6px -12px -13px; }
+.private-income-row { width: 100%; border: 0; background: none; text-align: left; color: var(--muted); }
+.private-income-row .transaction-main { font-size: 14px; }
+.private-income-row .transaction-icon { background: #ffffff08; color: var(--muted); }
+.private-income-row .transaction-amount { letter-spacing: .2em; }
 .ledger-summary .button { margin: -5px -8px -5px 0; }
 .ledger-totals { display: flex; flex-wrap: wrap; gap: 3px 14px; margin: 0; color: #c3bdb6; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .ledger-totals strong { font-weight: 550; color: var(--ink); }

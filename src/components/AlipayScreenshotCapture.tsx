@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, Check, FileText, ScanText } from "lucide-react";
-import { formatMoney } from "../lib/ledger";
+import { formatMoney, type DraftTransaction } from "../lib/ledger";
 import type { MerchantRule } from "../lib/merchantClassification";
 import { parsePaymentScreenshot, type PaymentScreenshotCandidate } from "../lib/paymentScreenshot";
+import { IncomeEye, useIncomePrivacy } from "./IncomePrivacy";
 
 export type ScreenshotIncoming = { id: number; text: string; error?: string };
 
@@ -18,13 +19,15 @@ type Props = {
 const MAX_TEXT_LENGTH = 16_000;
 const PARTIAL_KEY = "payment-screenshot-partial";
 type PaymentSource = PaymentScreenshotCandidate["source"];
-type SavedCapture = Pick<PaymentScreenshotCandidate, "merchant" | "amountCents">;
+// The review editor can change a suggested expense into an income entry.
+type SavedCapture = Pick<DraftTransaction, "kind" | "merchant" | "amountCents">;
 
 function paymentSource(value: unknown): PaymentSource {
   return value === "alipay" || value === "wechat" ? value : "manual";
 }
 
 export default function AlipayScreenshotCapture({ incoming, rules = [], rulesLoading = false, onReview, onSave, onConsumeIncoming }: Props) {
+  const privacy = useIncomePrivacy();
   const [text, setText] = useState("");
   const [result, setResult] = useState<ReturnType<typeof parsePaymentScreenshot> | null>(null);
   const [sourceChoices, setSourceChoices] = useState<Record<string, PaymentSource>>({});
@@ -92,22 +95,28 @@ export default function AlipayScreenshotCapture({ incoming, rules = [], rulesLoa
 
   function editText() {
     setEditorOpen(true);
+    if (privacy.isLocked()) return privacy.requestUnlock();
     requestAnimationFrame(() => textField.current?.focus());
   }
 
-  function markSaved(key: string, { merchant, amountCents }: SavedCapture) {
-    setSavedCaptures(previous => ({ ...previous, [key]: { merchant, amountCents } }));
+  function markSaved(key: string, { kind, merchant, amountCents }: SavedCapture) {
+    setSavedCaptures(previous => ({ ...previous, [key]: { kind, merchant, amountCents } }));
   }
 
   function savedCard(key: string) {
     const saved = savedCaptures[key];
     return <article className="screenshot-candidate" key={key}>
-      <div className="screenshot-candidate-heading"><h4>{saved.merchant}</h4><strong>{formatMoney(saved.amountCents)}</strong></div>
+      <div className="screenshot-candidate-heading">
+        {privacy.locked && saved.kind === "income"
+          ? <><h4>收入已隐藏</h4><IncomeEye /></>
+          : <><h4>{saved.merchant}</h4><strong>{formatMoney(saved.amountCents)}</strong></>}
+      </div>
       <p className="screenshot-saved" role="status">已入账</p>
     </article>;
   }
 
   const partial = result?.partial;
+  const hasCheckTextButton = result?.candidates.length === 0 && !savedCaptures[PARTIAL_KEY];
 
   return <div className="screenshot-capture">
     {!result && <div className="screenshot-capture-heading">
@@ -190,7 +199,12 @@ export default function AlipayScreenshotCapture({ incoming, rules = [], rulesLoa
       <p>在付款详情页轻点手机背面两下，或粘贴付款详情中的文字开始识别。</p>
       <button type="button" className="button secondary small" onClick={editText}>粘贴付款详情文字</button>
     </div>}
-    <details className="screenshot-text-editor" open={editorOpen} onToggle={event => setEditorOpen(event.currentTarget.open)}>
+    {/* OCR can include income and balances even when only a payment was recognized. */}
+    {privacy.locked && text && !hasCheckTextButton &&
+      <div className="form-actions screenshot-actions">
+        <button type="button" className="button ghost small" onClick={editText}>解锁查看识别文字</button>
+      </div>}
+    {!privacy.locked && <details className="screenshot-text-editor" open={editorOpen} onToggle={event => setEditorOpen(event.currentTarget.open)}>
       <summary>查看或编辑识别文字</summary>
       <div className="form-field">
         <label htmlFor={`${id}-text`}>截图提取的文字</label>
@@ -217,6 +231,6 @@ export default function AlipayScreenshotCapture({ incoming, rules = [], rulesLoa
         <button type="button" className="button primary" disabled={!text.trim() || rulesLoading} onClick={recognize}><FileText size={17} />识别截图文字</button>
         <button type="button" className="button ghost" disabled={!text && !result} onClick={() => { setText(""); setResult(null); setSourceChoices({}); setSavedCaptures({}); setNotice(""); }}>清空截图文字</button>
       </div>
-    </details>
+    </details>}
   </div>;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Transaction } from "./ledger";
 import { buildBudgetReview } from "./reviewBudget";
-import { billChangePercent, buildAnnualBill, buildSpendingMix, buildSpendingTrend, defaultTrendRange, findLargestReviewChange } from "./reviewSpending";
+import { billChangePercent, buildAnnualBill, buildDailySpendingTrend, buildSpendingMix, buildSpendingTrend, defaultTrendRange, findLargestReviewChange } from "./reviewSpending";
 
 function transaction(id: string, date: string, amountCents: number, overrides: Partial<Transaction> = {}): Transaction {
   return {
@@ -111,6 +111,49 @@ describe("review spending mix", () => {
   it("returns no slices when the period contains refunds only", () => {
     const refund = transaction("refund", "2026-11-02", 2000, { kind: "refund" });
     expect(buildSpendingMix([refund], "2026-11", "2026-11-22")).toEqual([]);
+  });
+});
+
+describe("daily spending trend", () => {
+  it("groups actual expenses and refunds by local date in reverse time order without accumulating earlier days", () => {
+    const transactions = [
+      transaction("prior", "2026-11-30", 750),
+      transaction("food", "2026-12-01", 1000, { date: "2026-12-01T00:01" }),
+      transaction("refund", "2026-12-01", 100, { kind: "refund" }),
+      transaction("transfer", "2026-12-02", 20000, { kind: "transfer" }),
+      transaction("income", "2026-12-02", 50000, { kind: "income" }),
+      transaction("late-refund", "2026-12-03", 600, { kind: "refund" }),
+      transaction("future", "2026-12-05", 900),
+    ];
+    const points = buildDailySpendingTrend(transactions, "2026-12", "2026-12-04", null);
+    expect(points.map(day => day.amountCents)).toEqual([900, 0, -600, 0]);
+    expect(points.map(day => day.items.map(item => item.id))).toEqual([["refund", "food"], [], ["late-refund"], []]);
+    expect(points[0].date).toBe("2026-12-01");
+    expect(points[3].date).toBe("2026-12-04");
+  });
+
+  it("agrees with the monthly net and receipt list for a normalized category in a finished leap month", () => {
+    const transactions = [
+      transaction("legacy", "2024-02-01", 1600, { category: "餐饮" }),
+      transaction("other", "2024-02-01", 5000, { category: "交通出行" }),
+      transaction("refund", "2024-02-29", 2000, { kind: "refund" }),
+      transaction("next", "2024-03-01", 300),
+    ];
+    const points = buildDailySpendingTrend(transactions, "2024-02", "2024-03-01", "食品酒水");
+    const month = buildSpendingTrend(transactions, { startMonth: "2024-02", endMonth: "2024-02" }, "2024-03-01", "食品酒水");
+    expect(points).toHaveLength(29);
+    expect(points[28]).toMatchObject({ date: "2024-02-29", amountCents: -2000 });
+    expect(points.flatMap(day => day.items.map(item => item.id))).toEqual(["legacy", "refund"]);
+    expect(points.reduce((sum, day) => sum + day.amountCents, 0)).toBe(month[0].amountCents);
+  });
+
+  it("includes only elapsed dates and never fabricates points in a future or invalid month", () => {
+    expect(buildDailySpendingTrend([], "2026-12", "2026-12-01", null)).toEqual([
+      { date: "2026-12-01", amountCents: 0, items: [] },
+    ]);
+    expect(buildDailySpendingTrend([], "2026-12", "2026-11-30", null)).toEqual([]);
+    expect(buildDailySpendingTrend([], "2026-02", "2026-02-29", null)).toEqual([]);
+    expect(buildDailySpendingTrend([], "2026-13", "2027-01-01", null)).toEqual([]);
   });
 });
 

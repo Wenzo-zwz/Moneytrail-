@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import {
   Smartphone,
   Tags,
   List,
+  LockKeyhole,
   Pencil,
   Plus,
   Settings,
@@ -81,6 +83,7 @@ import { readTransferDetails, transferDirectionLabel } from "./lib/transferDetai
 import { canOfferMerchantMemory } from "./components/merchantMemory";
 import { frequentMerchants } from "./lib/frequentMerchants";
 import "./transaction-editor.css";
+import { IncomePrivacySettings, useIncomePrivacy } from "./components/IncomePrivacy";
 import AppUpdateSettings from "./components/AppUpdateSettings";
 import QuickStartSettings from "./components/QuickStartSettings";
 import AlipayScreenshotCapture from "./components/AlipayScreenshotCapture";
@@ -275,7 +278,9 @@ function TransactionEditor({
   onSave: (draft: DraftTransaction, remember: boolean, explicitChoice: boolean) => boolean;
   onClose: () => void;
 }) {
+  const privacy = useIncomePrivacy();
   const [draft, setDraft] = useState(() => normalizeTransactionCategory(initial));
+  const protectsIncome = initial.kind === "income" || memoryOriginal.kind === "income" || draft.kind === "income";
   const [amount, setAmount] = useState(
     initial.amountCents ? (initial.amountCents / 100).toFixed(2) : "",
   );
@@ -294,6 +299,15 @@ function TransactionEditor({
     if (manualEntry) amountInput.current?.focus();
   }, [manualEntry]);
   const canRemember = canLearn && canOfferMerchantMemory(memoryOriginal, draft, explicitChoice, isNew);
+  if (protectsIncome && privacy.locked) {
+    return <Modal title={title} onClose={onClose}>
+      <div className="modal-body">
+        <button className="button secondary" type="button" onClick={privacy.requestUnlock}>
+          <LockKeyhole size={16} />解锁后继续编辑
+        </button>
+      </div>
+    </Modal>;
+  }
   function withPersonalCategory(next: DraftTransaction) {
     if (!isNew || explicitChoice || next.kind !== "expense") return next;
     const match = classifyMerchant(next.merchant, merchantRules);
@@ -307,6 +321,7 @@ function TransactionEditor({
   }
   function changeKind(kind: TransactionKind) {
     if (kind === draft.kind) return;
+    if (kind === "income" && privacy.requireUnlock()) return;
     const next = { ...draft, kind };
     if (shortcutKey) {
       setShortcutKey("");
@@ -328,6 +343,7 @@ function TransactionEditor({
   }
   function submit(e: FormEvent) {
     e.preventDefault();
+    if (protectsIncome && privacy.requireUnlock()) return;
     const cents = parseAmount(amount);
     if (cents === null) {
       setAmountError(true);
@@ -526,6 +542,16 @@ function TransactionRow({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const { locked, requestUnlock } = useIncomePrivacy();
+  if (locked && t.kind === "income") {
+    return <button className="transaction-entry transaction-row private-income-row" type="button"
+      aria-label="解锁查看收入明细" onClick={requestUnlock}>
+      <span className="transaction-icon"><Wallet size={18} aria-hidden="true" /></span>
+      <span className="transaction-main">收入已隐藏</span>
+      <span className="transaction-amount">••••••</span>
+      <LockKeyhole className="transaction-chevron" size={15} aria-hidden="true" />
+    </button>;
+  }
   const Icon =
     t.kind === "refund"
       ? ArrowDownLeft
@@ -604,6 +630,8 @@ export default function App({
   syncNotice?: ReactNode;
   merchantRulesLoading?: boolean;
 }) {
+  const privacy = useIncomePrivacy();
+  const { requireUnlock } = privacy;
   const { loadData, saveData, restoreData, readStoredRaw } = store;
   const [initial] = useState(() => loadData());
   const [data, setData] = useState<AppData>(initial.data);
@@ -614,6 +642,9 @@ export default function App({
   const [toast, setToast] = useState("");
   const [notice, setNotice] = useState("");
   const [filter, setFilter] = useState(initialFilter);
+  useLayoutEffect(() => {
+    if (privacy.locked) setFilter(prev => prev.query ? { ...prev, query: "", allMonths: false } : prev);
+  }, [privacy.locked]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [editor, setEditor] = useState<{
     draft: DraftTransaction;
@@ -632,6 +663,9 @@ export default function App({
   const incomingScreenshot = useSyncExternalStore(subscribeScreenshotIntake, getScreenshotIntake, () => null);
   const [smsText, setSmsText] = useState("");
   const [previews, setPreviews] = useState<Preview[]>([]);
+  const privatePreview = capturePreviewMode === "sms" ||
+    previews.some(p => p.draft.kind === "income" || p.original.kind === "income");
+  const previewLocked = privacy.locked && privatePreview;
   const [importMessages, setImportMessages] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
   const [previewLimit, setPreviewLimit] = useState(30);
@@ -859,6 +893,7 @@ export default function App({
       )
     )
       return false;
+    if (draft.kind === "income" && requireUnlock()) return false;
     const transactionId = uid();
     return persist(
       {
@@ -870,12 +905,15 @@ export default function App({
     );
   }
   function deleteTransaction(t: Transaction) {
+    if (t.kind === "income" && requireUnlock()) return;
     if (
       !window.confirm(
+        t.kind === "income" && privacy.enabled ? "删除这笔收入？此操作无法直接撤销，可通过备份恢复。" :
         `删除「${t.merchant}」${formatMoney(t.amountCents)}？此操作无法直接撤销，可通过备份恢复。`,
       )
     )
       return;
+    if (t.kind === "income" && requireUnlock()) return;
     const transactions = data.transactions
       .filter((x) => x.id !== t.id)
       .map((x) => {
@@ -930,6 +968,7 @@ export default function App({
     ]);
   }
   function parseMessage() {
+    if (requireUnlock()) return;
     if (merchantRulesLoading) return;
     setCapturePreviewMode("sms");
     const result = parseSms(smsText, new Date(), merchantRules);
@@ -994,6 +1033,7 @@ export default function App({
     }
   }
   function confirmPreview() {
+    if (privatePreview && requireUnlock()) return;
     const selected = previews.filter((p) => p.selected);
     if (!selected.length) return;
     const refreshed = previews.map((p) => ({
@@ -1050,7 +1090,9 @@ export default function App({
     try {
       if (file.size > 10 * 1024 * 1024)
         throw new Error("备份文件超过 10 MB，暂时无法导入。");
-      const backup = importBackup(await file.text());
+      const text = await file.text();
+      if (requireUnlock()) return;
+      const backup = importBackup(text);
       const restored = cloudMode && !backup.annualBudgets ? { ...backup, annualBudgets: [] } : backup;
       const rawBeforeRestore = readStoredRaw();
       if (
@@ -1059,6 +1101,7 @@ export default function App({
         )
       )
         return;
+      if (requireUnlock()) return;
       // Recovery uses an explicit restore; preserve the damaged raw before clearing it.
       if (recoveryError && rawBeforeRestore)
         download(
@@ -1078,7 +1121,12 @@ export default function App({
       if (backupRef.current) backupRef.current.value = "";
     }
   }
+  function exportEntries(entries: Transaction[], filename: string) {
+    if (requireUnlock()) return;
+    download(exportCsv(entries), filename, "text/csv;charset=utf-8");
+  }
   function exportFullBackup() {
+    if (requireUnlock()) return;
     try {
       download(exportBackup(data), `moneytrail-backup-${localNow().slice(0, 10)}.json`);
       if (!cloudMode) setBackupMetadata(recordLocalBackupExport(Date.now()));
@@ -1086,6 +1134,7 @@ export default function App({
     } catch { setNotice("备份下载未能发起，请检查浏览器下载权限后重试。账目未修改。"); }
   }
   function clearAll() {
+    if (requireUnlock()) return;
     try {
       const rawBeforeClear = readStoredRaw();
       if (
@@ -1094,6 +1143,7 @@ export default function App({
         )
       )
         return;
+      if (requireUnlock()) return;
       const cleared = cloudMode ? { ...emptyData(), annualBudgets: [] } : emptyData();
       const result = restoreData(cleared, rawBeforeClear);
       if (!result.ok) {
@@ -1111,6 +1161,7 @@ export default function App({
     }
   }
   function downloadRaw() {
+    if (requireUnlock()) return;
     try {
       const raw = readStoredRaw();
       if (raw)
@@ -1143,7 +1194,10 @@ export default function App({
       key={t.id}
       transaction={t}
       grouped={page === "transactions"}
-      onEdit={() => setEditor({ draft: t, id: t.id })}
+      onEdit={() => {
+        if (t.kind === "income" && requireUnlock()) return;
+        setEditor({ draft: t, id: t.id });
+      }}
       onDelete={() => deleteTransaction(t)}
     />
   );
@@ -1210,7 +1264,7 @@ export default function App({
               <MonthPicker month={month} onChange={chooseMonth} />
               {page === "transactions" && !recoveryError && <LedgerActions hasEntries={monthTransactions.length > 0}
                 onCapture={() => navigate("capture")}
-                onExport={() => download(exportCsv(monthTransactions), `moneytrail-${month}.csv`, "text/csv;charset=utf-8")} />}
+                onExport={() => exportEntries(monthTransactions, `moneytrail-${month}.csv`)} />}
             </div>
           )}
           <div className="header-actions">
@@ -1265,7 +1319,7 @@ export default function App({
               </button>
               <button
                 className="button secondary"
-                onClick={() => backupRef.current?.click()}
+                onClick={() => { if (!requireUnlock()) backupRef.current?.click(); }}
               >
                 恢复备份
               </button>
@@ -1439,6 +1493,11 @@ export default function App({
                         role="tabpanel"
                         aria-labelledby="sms-tab"
                       >
+                        {privacy.locked ? (
+                          <button className="button secondary" onClick={privacy.requestUnlock}>
+                            <LockKeyhole size={16} />解锁后处理短信原文
+                          </button>
+                        ) : <>
                         <div className="form-field">
                           <label htmlFor="sms-text">银行消费短信</label>
                           <textarea
@@ -1466,6 +1525,7 @@ export default function App({
                             识别短信
                           </button>
                         </div>
+                        </>}
                       </div>
                     ) : captureMode === "csv" ? (
                       <div
@@ -1506,7 +1566,12 @@ export default function App({
                     <div id="screenshot-panel" role="tabpanel" aria-labelledby="screenshot-tab" hidden={captureMode !== "screenshot"}>
                       <AlipayScreenshotCapture incoming={incomingScreenshot} rules={merchantRules} rulesLoading={merchantRulesLoading} onReview={reviewScreenshot} onSave={saveScreenshot} onConsumeIncoming={clearScreenshotIntake} />
                     </div>
-                    {capturePreviewMode === captureMode && importMessages.length > 0 && (
+                    {capturePreviewMode === "csv" && captureMode === "csv" && previewLocked && (
+                      <button className="button secondary" onClick={privacy.requestUnlock}>
+                        <LockKeyhole size={16} />解锁后核对含收入的账单
+                      </button>
+                    )}
+                    {!previewLocked && capturePreviewMode === captureMode && importMessages.length > 0 && (
                       <div className="notice warning" role="status">
                         <ul>
                           {importMessages.map((m, i) => (
@@ -1517,7 +1582,7 @@ export default function App({
                     )}
                   </section>
                 </div>
-                {capturePreviewMode === captureMode && previews.length > 0 && (
+                {!previewLocked && capturePreviewMode === captureMode && previews.length > 0 && (
                   <section className="panel">
                     <div className="panel-heading">
                       <div>
@@ -1629,6 +1694,7 @@ export default function App({
                   <div className="setting-heading"><h2>账户</h2></div>
                   {accountControls}
                 </section>)}
+                <IncomePrivacySettings />
                 <AppUpdateSettings />
                 <section className="setting-card data-location">
                   <div className="setting-heading">
@@ -1647,7 +1713,7 @@ export default function App({
                     </button>
                     <button
                       className="button secondary"
-                      onClick={() => backupRef.current?.click()}
+                      onClick={() => { if (!requireUnlock()) backupRef.current?.click(); }}
                     >
                       <ArrowDownToLine size={17} />
                       恢复备份
@@ -1655,13 +1721,7 @@ export default function App({
                     <button
                       className="button secondary"
                       disabled={!data.transactions.length}
-                      onClick={() =>
-                        download(
-                          exportCsv(data.transactions),
-                          "moneytrail-全部账目.csv",
-                          "text/csv;charset=utf-8",
-                        )
-                      }
+                      onClick={() => exportEntries(data.transactions, "moneytrail-全部账目.csv")}
                     >
                       导出全部 CSV
                     </button>

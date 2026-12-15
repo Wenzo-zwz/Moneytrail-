@@ -1,3 +1,4 @@
+import { IncomeEye, useIncomePrivacy } from "./IncomePrivacy";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowUp, ChevronRight } from "lucide-react";
 import { EXPENSE_CATEGORIES, EXPENSE_DETAILS } from "../lib/expenseCategories";
@@ -14,6 +15,7 @@ import {
 import {
   billChangePercent,
   buildAnnualBill,
+  buildDailySpendingTrend,
   buildSpendingMix,
   buildSpendingTrend,
   defaultTrendRange,
@@ -136,7 +138,13 @@ type ReceiptPeriod = {
   items: Transaction[];
 };
 
-export function ReviewReceipts({ periods, renderTransaction }: {
+function renderReviewReceipt(item: Transaction) {
+  return <div className="review-transaction-line">
+    <span>{item.date.slice(5, 10)} · {item.merchant}</span><span>{item.kind === "refund" ? "+" : "−"}{formatMoney(item.amountCents)}</span>
+  </div>;
+}
+
+export function ReviewReceipts({ periods, renderTransaction = renderReviewReceipt }: {
   periods: ReceiptPeriod[];
   renderTransaction?: (transaction: Transaction) => ReactNode;
 }) {
@@ -162,9 +170,8 @@ export function ReviewReceipts({ periods, renderTransaction }: {
       })}
     </div>
     <div className="transaction-list" id={listId} aria-label={periodLabel(active.month, active.through)} role="region">
-      {active.items.length ? active.items.map(item => renderTransaction ? <div key={item.id}>{renderTransaction(item)}</div> : <div className="review-transaction-line" key={item.id}>
-        <span>{item.date.slice(5, 10)} · {item.merchant}</span><span>{item.kind === "refund" ? "+" : "−"}{formatMoney(item.amountCents)}</span>
-      </div>) : <p className="help-text">此分类在所选期间没有账目。</p>}
+      {active.items.length ? active.items.map(item => <div key={item.id}>{renderTransaction(item)}</div>)
+        : <p className="help-text">此分类在所选期间没有账目。</p>}
     </div>
   </>;
 }
@@ -177,6 +184,7 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
   onReviewUnclassified?: () => void;
   renderTransaction?: (transaction: Transaction) => ReactNode;
 }) {
+  const { locked, requestUnlock } = useIncomePrivacy();
   const [detail, setDetail] = useState<{ month: string; key: string | null }>();
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [trendRange, setTrendRange] = useState<ReviewTrendRange>();
@@ -228,6 +236,10 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
   }, null);
   const range = trendRange ?? defaultTrendRange(month, today);
   const slices = useMemo(() => buildSpendingMix(transactions, month, report.currentThrough), [transactions, month, report.currentThrough]);
+  const dailyPoints = useMemo(
+    () => buildDailySpendingTrend(transactions, month, today, selectedCategory),
+    [transactions, month, today, selectedCategory],
+  );
   const trendPoints = useMemo(
     () => buildSpendingTrend(transactions, range, today, selectedCategory, checkedMonths),
     [transactions, range.startMonth, range.endMonth, today, selectedCategory, checkedMonths],
@@ -303,18 +315,18 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
         <ArrowLeft size={15} aria-hidden="true" />返回 {monthName(trendVisit.from)}趋势图
       </button>}
       <div className="review-bill">
-        <h2 className="review-bill-label">{Number(month.slice(5, 7))}月账单</h2>
+        <h2 className="review-bill-label">{Number(month.slice(5, 7))}月账单<IncomeEye /></h2>
         <BillAmount label="月度净支出" cents={actual.netCents} />
         <BillComparison netCents={actual.netCents} priorNetCents={canCompare ? prior.netCents : null}
           period={priorMonthPeriod} unavailable={hasCurrent ? `${priorMonthPeriod}暂无账单` : "本月暂无账单"} />
-        <p className="review-bill-balance">本月结余 <span>{formatMoney(actual.incomeCents - actual.netCents)}</span></p>
+        <p className="review-bill-balance">本月结余 <span>{locked ? "••••••" : formatMoney(actual.incomeCents - actual.netCents)}</span></p>
       </div>
       <div className="review-bill review-bill--annual">
         <h2 className="review-bill-label">{selectedYear} 年度账单</h2>
         <BillAmount label="年度净支出" cents={yearBill.netCents} />
         <BillComparison netCents={yearBill.netCents} priorNetCents={yearBill.hasRecords ? yearBill.priorNetCents : null}
           period={priorYearPeriod} unavailable={yearBill.hasRecords ? `${priorYearPeriod}暂无账单` : "本年暂无账单"} />
-        <p className="review-bill-balance">年度结余 <span>{formatMoney(yearBill.incomeCents - yearBill.netCents)}</span></p>
+        <p className="review-bill-balance">年度结余 <span>{locked ? "••••••" : formatMoney(yearBill.incomeCents - yearBill.netCents)}</span></p>
       </div>
       <button className="review-bill-link" type="button" onClick={openBillDetails} aria-label={detailsLabel}
         aria-describedby={lead ? `${detailsId}-lead` : undefined}>
@@ -332,9 +344,9 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
         refundCents={actual.refundCents}
       />
       <SpendingTrend
-        key={`trend-${month}`}
         ref={trendRegion}
         reviewMonth={month}
+        daily={{ points: dailyPoints, renderTransaction: renderTransaction ?? renderReviewReceipt }}
         points={trendPoints}
         range={range}
         maxMonth={currentMonth}
@@ -355,7 +367,10 @@ export function MonthlyReview({ month, today, transactions, budgets, checkedMont
           billsRegion.current?.scrollIntoView({ block: "start" });
         }}><ArrowUp size={15} aria-hidden="true" />返回账单</button>}
       </div>
-    {selectedCategory === null && <details className="review-income-details">
+    {selectedCategory === null && locked && <button type="button" className="button ghost small" onClick={requestUnlock}>
+      解锁收入与收支对比
+    </button>}
+    {selectedCategory === null && !locked && <details className="review-income-details">
       <summary className="review-disclosure">收入与收支对比</summary>
       <dl className="review-income-values">
         <div><dt>已记录收入</dt><dd>{formatMoney(actual.incomeCents)}{canCompare && <small>较{priorMonthPeriod} {signedMoney(incomeChange)}</small>}</dd></div>
